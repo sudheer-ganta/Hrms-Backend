@@ -141,7 +141,7 @@ export class SyncService {
           inserted = e?.result?.upsertedCount ?? e?.result?.nUpserted ?? 0;
         }
         await employeeMasterService.ensureProfiles(writable.map((d) => ({ empCode: d.employeeCode, name: d.employeeName, siteId: d.siteId })));
-        for (const d of writable) await identityService.ensureMapping(source.id, d.vendorEmployeeCode, d.employeeCode);
+        await identityService.ensureMappings(source.id, writable.map((d) => ({ vendorCode: d.vendorEmployeeCode, employeeCode: d.employeeCode })));
         const keys: DayKey[] = writable.map((d) => ({ employeeCode: d.employeeCode, businessDate: d.entryDate }));
         await attendanceDayService.recomputeMany(keys);
       }
@@ -185,7 +185,7 @@ export class SyncService {
           { ordered: false }
         );
         await employeeMasterService.ensureProfiles(writable.map((d) => ({ empCode: d.employeeCode, name: d.employeeName, siteId: siteService.siteIdForSource(source.id) })));
-        for (const d of writable) await identityService.ensureMapping(source.id, d.vendorEmployeeCode, d.employeeCode);
+        await identityService.ensureMappings(source.id, writable.map((d) => ({ vendorCode: d.vendorEmployeeCode, employeeCode: d.employeeCode })));
         await attendanceDayService.recomputeMany(writable.map((d) => ({ employeeCode: d.employeeCode, businessDate: d.date })));
       }
       const notes = [skippedClosed ? `${skippedClosed} day record(s) skipped: payroll month closed` : '', parseErrors ? `${parseErrors} unparseable record(s)` : ''].filter(Boolean);
