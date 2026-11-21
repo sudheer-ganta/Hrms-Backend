@@ -9,19 +9,27 @@ export interface AuthRequest extends Request {
   user?: IUser;
 }
 
-/** Valid, non-revoked token of an ACTIVE user (checked against the database on every request). */
-export const requireAuth = handle(async (req: AuthRequest, _res: Response, next: NextFunction) => {
-  const header = req.headers.authorization;
-  const token = (header && header.startsWith('Bearer '))
-    ? header.slice(7).trim()
-    : (typeof req.query.token === 'string' ? req.query.token.trim() : null);
+const makeRequireAuth = (allowPendingPasswordChange: boolean) =>
+  handle(async (req: AuthRequest, _res: Response, next: NextFunction) => {
+    const header = req.headers.authorization;
+    const token = (header && header.startsWith('Bearer '))
+      ? header.slice(7).trim()
+      : (typeof req.query.token === 'string' ? req.query.token.trim() : null);
 
-  if (!token) throw ApiError.unauthenticated('Missing or invalid token.');
-  const user = await authService.authenticateToken(token);
-  if (!user) throw ApiError.unauthenticated('Invalid, expired or revoked token.');
-  req.user = user;
-  next();
-});
+    if (!token) throw ApiError.unauthenticated('Missing or invalid token.');
+    const user = await authService.authenticateToken(token);
+    if (!user) throw ApiError.unauthenticated('Invalid, expired or revoked token.');
+    // A user still on an admin-set password may only reach /me, /logout and /change-password.
+    if (user.mustChangePassword && !allowPendingPasswordChange) throw ApiError.passwordChangeRequired();
+    req.user = user;
+    next();
+  });
+
+/** Valid, non-revoked token of an ACTIVE user (checked against the database on every request). Blocks users who still must change their password. */
+export const requireAuth = makeRequireAuth(false);
+
+/** Same as requireAuth but lets a user with a pending password change through (only /me, /logout, /change-password use this). */
+export const requireAuthAllowPasswordChange = makeRequireAuth(true);
 
 export const requireRole = (roles: UserRole[]) => {
   return (req: AuthRequest, res: Response, next: NextFunction): void => {
@@ -61,6 +69,8 @@ export const access = {
   PUBLIC: [] as Array<(req: any, res: Response, next: NextFunction) => void>,
   /** Any logged-in, active user. */
   AUTHENTICATED: [requireAuth],
+  /** Logged-in user even if a first-login password change is still pending. ONLY for /me, /logout, /change-password. */
+  ACCOUNT_SELF: [requireAuthAllowPasswordChange],
   /** Logged-in user; employees are restricted to their own empCode. */
   EMPLOYEE_SELF: [requireAuth, scopeToSelf],
   /** HR, FOUNDER, or SUPER_ADMIN (standard operational actions). */

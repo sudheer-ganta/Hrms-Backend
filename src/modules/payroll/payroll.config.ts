@@ -8,7 +8,7 @@
  */
 export const PAYROLL_RULES = {
   /** Bump whenever any number below changes; stored in snapshots. */
-  version: '2026.10-7',
+  version: '2026.11-1',
 
   // --- Salary structure (Annexure K) ---
   basicShareOfCtc: 0.5,
@@ -59,11 +59,13 @@ export const PAYROLL_RULES = {
   weeklyOffWorkMultiplier: 2,
   holidayWorkMultiplier: 2,
   /**
-   * 2026.10-7: someone absent for this many days in a row immediately before a weekly off, who then works that weekly off,
-   * is NOT paid the weekly-off working rate. The day is treated as a normal working day: nothing is added on top of the
-   * salary (the weekly off is already a paid day). 0 switches the rule off.
+   * Someone absent for this many days in a row immediately before a weekly off, who then works that weekly off, is NOT
+   * paid the weekly-off rate (2x): the day is paid as a normal day, weeklyOffNormalDayMultiplier x the daily rate.
+   * 2026.11-1 (user, 2026-11-20, from the October 2026 statement: Rukhsana / Ummadi paid 1x, Akhila 2x): 1 day, paid 1x.
+   * (2026.10-7 was 2 days, paid nothing.) 0 switches the rule off.
    */
-  weeklyOffWorkAfterAbsentDays: 2,
+  weeklyOffWorkAfterAbsentDays: 1,
+  weeklyOffNormalDayMultiplier: 1,
 
   // --- Loss of pay ---
   /**

@@ -85,6 +85,10 @@ export interface EmployeePayrollSummary {
   holidayWorkAutoDays: number;
   offDayWorkOverridden: boolean;
   weeklyOffWorkEarnings: number;
+  /** Weekly offs worked right after absent day(s): paid as a normal day (1x), not the weekly-off rate. Absent on rows frozen before 2026.11-1. */
+  weeklyOffNormalDays?: number;
+  weeklyOffNormalAutoDays?: number;
+  weeklyOffNormalEarnings?: number;
   holidayWorkEarnings: number;
   /** @deprecated only present on rows frozen before the weekly-off / holiday split. */
   sundayDays?: number;

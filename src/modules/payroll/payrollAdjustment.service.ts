@@ -22,6 +22,7 @@ export function validateAdjustments(input: unknown): Record<string, EmployeeOtAd
     const otHours = optionalNumber(v.otHours, `${rawCode}.otHours`, { min: 0, max: 744 });
     const multiplier = optionalNumber(v.multiplier, `${rawCode}.multiplier`, { min: 0, max: 10 });
     const weeklyOffWorkDays = optionalNumber(v.weeklyOffWorkDays ?? v.sundayDays, `${rawCode}.weeklyOffWorkDays`, { min: 0, max: 31 }); // sundayDays = legacy alias
+    const weeklyOffNormalDays = optionalNumber(v.weeklyOffNormalDays, `${rawCode}.weeklyOffNormalDays`, { min: 0, max: 31 });
     const holidayWorkDays = optionalNumber(v.holidayWorkDays, `${rawCode}.holidayWorkDays`, { min: 0, max: 31 });
     for (const key of PAY_ITEM_KEYS) {
       const amount = optionalNumber(v[key], `${rawCode}.${key}`, { min: 0, max: 10_000_000 });
@@ -30,6 +31,7 @@ export function validateAdjustments(input: unknown): Record<string, EmployeeOtAd
     if (otHours !== undefined) adj.otHours = otHours;
     if (multiplier !== undefined) adj.multiplier = multiplier;
     if (weeklyOffWorkDays !== undefined) adj.weeklyOffWorkDays = weeklyOffWorkDays;
+    if (weeklyOffNormalDays !== undefined) adj.weeklyOffNormalDays = weeklyOffNormalDays;
     if (holidayWorkDays !== undefined) adj.holidayWorkDays = holidayWorkDays;
     if (Object.keys(adj).length) out[normalizeEmpCode(rawCode)] = adj;
   }
@@ -51,7 +53,7 @@ class PayrollAdjustmentService {
     const previous = await this.getAdjustments(month);
 
     // Changing the recognized off-day work is a business override of the attendance verdict: it must be explained.
-    const offDay = (a?: EmployeeOtAdjustment) => `${a?.weeklyOffWorkDays ?? a?.sundayDays ?? ''}|${a?.holidayWorkDays ?? ''}`;
+    const offDay = (a?: EmployeeOtAdjustment) => `${a?.weeklyOffWorkDays ?? a?.sundayDays ?? ''}|${a?.weeklyOffNormalDays ?? ''}|${a?.holidayWorkDays ?? ''}`;
     const offDayChanged = Array.from(new Set([...Object.keys(previous), ...Object.keys(adjustments)])).some((c) => offDay(previous[c]) !== offDay(adjustments[c]));
     const reason = typeof reasonInput === 'string' ? reasonInput.trim().slice(0, 500) : '';
     if (offDayChanged && reason.length < 5) {

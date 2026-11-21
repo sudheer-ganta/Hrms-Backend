@@ -22,6 +22,7 @@ const toDto = (u: UserDocument | any): IUser => ({
   role: u.role,
   empCode: u.empCode || undefined,
   status: u.status,
+  mustChangePassword: u.mustChangePassword === true,
   createdAt: u.createdAt,
 });
 
@@ -128,6 +129,7 @@ export class AuthService {
       role: input.role,
       empCode,
       status: 'active',
+      mustChangePassword: true, // the Super Admin chose this password; the user must replace it at first login
     });
     return toDto(created);
 
@@ -168,6 +170,7 @@ export class AuthService {
     assertStrongPassword(newPassword, user.email, user.empCode);
     user.passwordHash = await bcrypt.hash(newPassword, 12);
     user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.mustChangePassword = true; // admin-chosen password: user must set their own at next login
     await user.save();
   }
 
@@ -180,8 +183,12 @@ export class AuthService {
       throw ApiError.validation('Current password is incorrect.', [{ field: 'currentPassword', issue: 'Incorrect' }]);
     }
     assertStrongPassword(newPassword, user.email, user.empCode);
+    if (await bcrypt.compare(String(newPassword), user.passwordHash)) {
+      throw ApiError.validation('Your new password must be different from the current one.', [{ field: 'newPassword', issue: 'Same as current' }]);
+    }
     user.passwordHash = await bcrypt.hash(newPassword, 12);
     user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.mustChangePassword = false;
     await user.save();
     return { token: this.generateToken(user), user: toDto(user) };
   }

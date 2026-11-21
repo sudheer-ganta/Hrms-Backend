@@ -10,6 +10,8 @@ export interface UserDocument extends Document {
   status: 'active' | 'inactive';
   /** Incremented to revoke every token issued before (logout, password reset, deactivation). */
   tokenVersion: number;
+  /** True while the password is one an admin set (account created or password reset); the user must replace it at first login. */
+  mustChangePassword?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -24,6 +26,8 @@ const UserSchema = new Schema<UserDocument>(
     empCode: { type: String, trim: true, uppercase: true },
     status: { type: String, enum: ['active', 'inactive'], default: 'active', index: true },
     tokenVersion: { type: Number, default: 0 },
+    // Default false so every account that existed before this feature is unaffected.
+    mustChangePassword: { type: Boolean, default: false },
   },
   { timestamps: true, collection: 'users' }
 );

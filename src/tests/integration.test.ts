@@ -107,6 +107,54 @@ describe('HRMS end-to-end (real app, real MongoDB)', { skip: SKIP }, () => {
       assert.equal((await h.call('GET', '/auth/me', { token: t2 })).status, 401);
     });
 
+    test('first login: admin-created account must set its own password before anything else works', async () => {
+      const created = await h.call('POST', '/auth/users', { token: t().superAdmin, body: { email: 'first@test.local', role: 'HR', password: 'Given-pass-11111', name: 'First Login' } });
+      ok(created, 201);
+      assert.equal(created.body.data.mustChangePassword, true);
+
+      const login = await h.call('POST', '/auth/login', { body: { identifier: 'first@test.local', password: 'Given-pass-11111' } });
+      ok(login);
+      assert.equal(login.body.data.user.mustChangePassword, true);
+      const t1 = login.body.data.token;
+
+      // Only /me, /logout and /change-password are reachable; everything else is blocked server-side.
+      ok(await h.call('GET', '/auth/me', { token: t1 }));
+      for (const p of ['/employees', '/settings', '/sources', '/requests', '/attendance/stats']) {
+        const r = await h.call('GET', p, { token: t1 });
+        assert.equal(r.status, 403, p);
+        assert.equal(errCode(r), 'PASSWORD_CHANGE_REQUIRED', p);
+      }
+
+      // Reusing the given password, a wrong current password and a weak password are all refused.
+      assert.equal((await h.call('POST', '/auth/change-password', { token: t1, body: { currentPassword: 'Given-pass-11111', newPassword: 'Given-pass-11111' } })).status, 400);
+      assert.equal((await h.call('POST', '/auth/change-password', { token: t1, body: { currentPassword: 'wrong-pass-11111', newPassword: 'Mine-pass-222222' } })).status, 400);
+      assert.equal((await h.call('POST', '/auth/change-password', { token: t1, body: { currentPassword: 'Given-pass-11111', newPassword: 'short' } })).status, 400);
+      assert.equal((await h.call('GET', '/employees', { token: t1 })).status, 403, 'still blocked after failed attempts');
+
+      // A successful change clears the flag and opens the app with the fresh token.
+      const change = await h.call('POST', '/auth/change-password', { token: t1, body: { currentPassword: 'Given-pass-11111', newPassword: 'Mine-pass-222222' } });
+      ok(change);
+      assert.equal(change.body.data.user.mustChangePassword, false);
+      const t2 = change.body.data.token;
+      ok(await h.call('GET', '/employees', { token: t2 }));
+      assert.equal((await h.call('GET', '/auth/me', { token: t2 })).body.data.mustChangePassword, false);
+      assert.equal((await h.call('POST', '/auth/login', { body: { identifier: 'first@test.local', password: 'Given-pass-11111' } })).status, 401, 'given password no longer works');
+
+      // An admin reset puts the account back into "must change" and revokes the live session.
+      ok(await h.call('POST', `/auth/users/${created.body.data.id}/reset-password`, { token: t().superAdmin, body: { newPassword: 'Reset-pass-333333' } }));
+      assert.equal((await h.call('GET', '/auth/me', { token: t2 })).status, 401);
+      const t3 = (await h.call('POST', '/auth/login', { body: { identifier: 'first@test.local', password: 'Reset-pass-333333' } })).body.data.token;
+      assert.equal(errCode(await h.call('GET', '/employees', { token: t3 })), 'PASSWORD_CHANGE_REQUIRED');
+    });
+
+    test('accounts that existed before this rule are not forced to change their password', async () => {
+      for (const token of [t().superAdmin, t().founder, t().employee1]) {
+        const me = await h.call('GET', '/auth/me', { token });
+        ok(me);
+        assert.equal(me.body.data.mustChangePassword, false);
+      }
+    });
+
     test('employee login by employee code (any case) works; brute force is rate limited', async () => {
       ok(await h.call('POST', '/auth/login', { body: { identifier: 'e001', password: 'Test-pass-12345' } }));
       let last = 0;

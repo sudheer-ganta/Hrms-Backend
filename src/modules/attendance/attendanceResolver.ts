@@ -242,8 +242,9 @@ export function resolveDay(businessDate: string, facts: DayFacts | undefined, ct
 
 /**
  * Business rule (PAYROLL_RULES.weeklyOffWorkAfterAbsentDays): an employee who was absent for the N days in a row just before
- * a weekly off, and then works that weekly off, gets no weekly-off working credit. The day stays a plain weekly off in
- * the calendar and is flagged `offDayWorkAsNormalDay`, so payroll adds nothing on top of the salary for it.
+ * a weekly off, and then works that weekly off, is not paid the weekly-off rate. The day keeps what was worked
+ * (`offDayWorkFraction`) and is flagged `offDayWorkAsNormalDay`, so payroll pays it as a normal day
+ * (PAYROLL_RULES.weeklyOffNormalDayMultiplier) instead of the weekly-off rate.
  *
  * `days` must be consecutive calendar days in order and start at least N days before the first day that matters
  * (callers add that lookback). Only ABSENT days count: leave, holidays, weekly offs and future days break the run.
@@ -254,6 +255,6 @@ export function applyAbsenceBeforeWeeklyOff(days: ResolvedDay[], requiredAbsentD
   return days.map((d, i) => {
     if (d.status !== 'WEEKLY_OFF' || d.offDayWorkFraction <= 0 || i < requiredAbsentDays) return d;
     for (let k = 1; k <= requiredAbsentDays; k++) if (days[i - k].status !== 'ABSENT') return d;
-    return { ...d, offDayWorkFraction: 0, offDayWorkAsNormalDay: true };
+    return { ...d, offDayWorkAsNormalDay: true };
   });
 }

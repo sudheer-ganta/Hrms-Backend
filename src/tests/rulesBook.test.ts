@@ -25,25 +25,25 @@ describe('rulebook content follows the live settings', () => {
   test('shift numbers come from the settings, in 12-hour time', () => {
     const p: HRMSPolicySettings = { ...DEFAULT_SETTINGS, shift: { ...DEFAULT_SETTINGS.shift, startTime: '08:30', endTime: '17:00', gracePeriodMinutes: 15, fullDayThresholdMinutes: 450, halfDayThresholdMinutes: 210, otWindows: [{ start: '17:00', end: '18:00' }, { start: '19:00', end: '23:59' }] } };
     assert.match(find(p, 'General shift').detail, /8:30 AM to 5:00 PM/);
-    assert.match(find(p, 'Late').detail, /after 8:45 AM .*15 min grace/);
-    assert.match(find(p, 'Present').detail, /7 h 30 min/);
-    assert.match(find(p, 'Half day').detail, /3 h 30 min/);
+    assert.match(find(p, 'Late').detail, /after 8:45 AM.*15 extra minutes/);
+    assert.match(find(p, 'Present').detail, /7 hours 30 minutes/);
+    assert.match(find(p, 'Half day').detail, /3 hours 30 minutes/);
     assert.match(find(p, 'What counts').detail, /5:00 PM to 6:00 PM and 7:00 PM to 11:59 PM/);
   });
 
   test('the Sunday rule is written out in plain words with the real number of days', () => {
-    assert.match(find(DEFAULT_SETTINGS, `Absent ${PAYROLL_RULES.weeklyOffWorkAfterAbsentDays} days`).detail, /normal working day.*No weekly-off working pay/);
+    assert.match(find(DEFAULT_SETTINGS, 'Absent the day before').detail, new RegExp(`normal working day: ${PAYROLL_RULES.weeklyOffNormalDayMultiplier} times the daily pay, not ${PAYROLL_RULES.weeklyOffWorkMultiplier} times`));
   });
 
   test('weekly-off work wording follows the recognition mode', () => {
     const auto = { ...DEFAULT_SETTINGS, offDayWork: { weeklyOff: { recognition: 'AUTOMATIC' as const }, paidHoliday: { recognition: 'MANUAL' as const } } };
     assert.match(find(auto, 'Working on a weekly off').detail, /automatically/);
-    assert.match(find(DEFAULT_SETTINGS, 'Working on a weekly off').detail, /OT Calculator/);
+    assert.match(find(DEFAULT_SETTINGS, 'Working on a weekly off').detail, /Overtime Pay screen/);
   });
 
   test('statutory figures come from the PF settings and payroll rules', () => {
     const p = { ...DEFAULT_SETTINGS, statutory: { pf: { ...DEFAULT_SETTINGS.statutory.pf, employeeRatePct: 10 } } };
-    assert.match(find(p, 'Provident Fund').detail, /Employee 10%/);
+    assert.match(find(p, 'Provident Fund').detail, /10% of the PF salary/);
     assert.match(text(DEFAULT_SETTINGS), /₹21,000/);
     assert.match(find(DEFAULT_SETTINGS, 'Professional tax').detail, /₹200 a month.*₹25,000/);
   });
@@ -69,7 +69,7 @@ describe('GET /settings/rules', { skip: SKIP }, () => {
     assert.equal(put.status, 200, JSON.stringify(put.body));
     const after = (await h.call('GET', '/settings/rules', { token: h.tokens.founder })).body.data;
     const late = after.sections.find((s: any) => s.id === 'attendance').rules.find((r: any) => r.title === 'Late');
-    assert.match(late.detail, /20 min grace/);
+    assert.match(late.detail, /20 extra minutes/);
     assert.ok(after.policyVersion > before.policyVersion);
   });
 });

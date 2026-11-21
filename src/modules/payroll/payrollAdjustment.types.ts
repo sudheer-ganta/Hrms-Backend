@@ -3,6 +3,8 @@ export interface EmployeeOtAdjustment {
   multiplier?: number;
   /** HR override of the days worked on a weekly off / paid holiday. Absent = use what the attendance resolver recognized. */
   weeklyOffWorkDays?: number;
+  /** HR override of the weekly offs worked right after absent day(s), paid at 1x (a normal day). */
+  weeklyOffNormalDays?: number;
   holidayWorkDays?: number;
   /** @deprecated legacy name for weeklyOffWorkDays; still read so saved adjustments keep working. */
   sundayDays?: number;

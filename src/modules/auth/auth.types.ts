@@ -10,6 +10,8 @@ export interface IUser {
   role: UserRole;
   empCode?: string;
   status: UserStatus;
+  /** When true the user must set a new password before anything else works. */
+  mustChangePassword: boolean;
   createdAt?: Date;
 }
 

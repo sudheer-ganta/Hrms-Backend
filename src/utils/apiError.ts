@@ -4,6 +4,7 @@ export type ApiErrorCode =
   | 'VALIDATION_ERROR'
   | 'UNAUTHENTICATED'
   | 'FORBIDDEN'
+  | 'PASSWORD_CHANGE_REQUIRED'
   | 'NOT_FOUND'
   | 'CONFLICT'
   | 'BUSINESS_RULE'
@@ -21,6 +22,7 @@ const STATUS: Record<ApiErrorCode, number> = {
   VALIDATION_ERROR: 400,
   UNAUTHENTICATED: 401,
   FORBIDDEN: 403,
+  PASSWORD_CHANGE_REQUIRED: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
   BUSINESS_RULE: 422,
@@ -43,6 +45,7 @@ export class ApiError extends Error {
   static validation(message: string, details?: ApiErrorDetail[]) { return new ApiError('VALIDATION_ERROR', message, details); }
   static unauthenticated(message = 'Authentication required.') { return new ApiError('UNAUTHENTICATED', message); }
   static forbidden(message = 'You do not have permission to perform this action.') { return new ApiError('FORBIDDEN', message); }
+  static passwordChangeRequired(message = 'You must set a new password before you can continue.') { return new ApiError('PASSWORD_CHANGE_REQUIRED', message); }
   static notFound(message = 'Resource not found.') { return new ApiError('NOT_FOUND', message); }
   static conflict(message: string) { return new ApiError('CONFLICT', message); }
   static rule(message: string) { return new ApiError('BUSINESS_RULE', message); }

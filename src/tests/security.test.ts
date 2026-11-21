@@ -116,7 +116,10 @@ describe('security regressions (real app + MongoDB)', { skip: SKIP }, () => {
     test('privileged / unknown fields cannot be smuggled into profiles or accounts', async () => {
       assert.equal(await status('PUT', '/employees/E001', h.tokens.founder, { role: 'SUPER_ADMIN' }), 400);
       assert.equal(await status('PUT', '/employees/E001', h.tokens.founder, { $set: { status: 'x' } }), 400);
-      assert.equal(await status('POST', '/auth/users', h.tokens.superAdmin, { email: 'evil@test.local', role: 'SUPER_ADMIN', password: 'Test-pass-98765' }), 400, 'a Super Admin cannot be minted through the API');
+      // Owner decision (2026-11-20): an existing Super Admin may create another Super Admin; nobody else can.
+      assert.equal(await status('POST', '/auth/users', h.tokens.founder, { email: 'evil@test.local', role: 'SUPER_ADMIN', password: 'Test-pass-98765' }), 403, 'only a Super Admin can create a Super Admin');
+      assert.equal(await status('POST', '/auth/users', h.tokens.employee1, { email: 'evil2@test.local', role: 'SUPER_ADMIN', password: 'Test-pass-98765' }), 403);
+      assert.equal(await status('POST', '/auth/users', h.tokens.superAdmin, { email: 'second-admin@test.local', role: 'SUPER_ADMIN', password: 'Test-pass-98765' }), 201);
     });
     test('malformed JSON and oversized bodies get clean 4xx errors', async () => {
       const bad = await fetch(h.base + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"identifier":' });

@@ -55,7 +55,7 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
   const monthDays = days.length;
   let presentDays = 0, halfDays = 0, absentDays = 0, leaveDays = 0, unpaidLeaveDays = 0, weeklyOffs = 0, holidayCount = 0;
   let missedPunchDays = 0, wfhDays = 0, onDutyDays = 0, elapsedDays = 0, lateArrivals = 0, notEmployedDays = 0;
-  let workMinutes = 0, otMinutes = 0, weeklyOffWorkAuto = 0, holidayWorkAuto = 0;
+  let workMinutes = 0, otMinutes = 0, weeklyOffWorkAuto = 0, weeklyOffNormalAuto = 0, holidayWorkAuto = 0;
 
   for (const d of days) {
     if (d.isFuture || !d.status) continue;
@@ -77,7 +77,12 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
       case 'WEEKLY_OFF': weeklyOffs++; break;
       case 'HOLIDAY': holidayCount++; break;
     }
-    if (d.offDayWorkFraction > 0) { if (d.status === 'HOLIDAY') holidayWorkAuto += d.offDayWorkFraction; else weeklyOffWorkAuto += d.offDayWorkFraction; }
+    if (d.offDayWorkFraction > 0) {
+      if (d.status === 'HOLIDAY') holidayWorkAuto += d.offDayWorkFraction;
+      // Worked right after absent day(s): paid as a normal day, not at the weekly-off rate (payroll.config.ts).
+      else if (d.offDayWorkAsNormalDay) weeklyOffNormalAuto += d.offDayWorkFraction;
+      else weeklyOffWorkAuto += d.offDayWorkFraction;
+    }
     workMinutes += d.creditedWorkMinutes;
     otMinutes += d.overtimeMinutes;
     if (d.isLate && (d.status === 'PRESENT' || d.status === 'HALF_DAY' || d.status === 'MISSED_PUNCH')) lateArrivals++;
@@ -122,12 +127,14 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
   // either number. Payroll only prices the days: it never re-derives them from punches.
   const pick = (override: number | undefined, auto: number) => (override !== undefined && override >= 0 ? override : auto);
   const weeklyOffWorkDays = pick(adjustment?.weeklyOffWorkDays ?? adjustment?.sundayDays, weeklyOffWorkAuto);
+  const weeklyOffNormalDays = pick(adjustment?.weeklyOffNormalDays, weeklyOffNormalAuto);
   const holidayWorkDays = pick(adjustment?.holidayWorkDays, holidayWorkAuto);
   const offDayDaily = hasSalary ? otWageBase / R.otWageDivisorDays : 0;
   const weeklyOffWorkEarnings = otEligible && hasSalary ? r2(offDayDaily * R.weeklyOffWorkMultiplier * weeklyOffWorkDays) : 0;
+  const weeklyOffNormalEarnings = otEligible && hasSalary ? r2(offDayDaily * R.weeklyOffNormalDayMultiplier * weeklyOffNormalDays) : 0;
   const holidayWorkEarnings = otEligible && hasSalary ? r2(offDayDaily * R.holidayWorkMultiplier * holidayWorkDays) : 0;
-  const offDayWorkEarnings = r2(weeklyOffWorkEarnings + holidayWorkEarnings);
-  const offDayWorkOverridden = weeklyOffWorkDays !== weeklyOffWorkAuto || holidayWorkDays !== holidayWorkAuto;
+  const offDayWorkEarnings = r2(weeklyOffWorkEarnings + weeklyOffNormalEarnings + holidayWorkEarnings);
+  const offDayWorkOverridden = weeklyOffWorkDays !== weeklyOffWorkAuto || weeklyOffNormalDays !== weeklyOffNormalAuto || holidayWorkDays !== holidayWorkAuto;
 
   // ---- pay ----
   const dailyWage = hasSalary ? gross / monthDays : 0;
@@ -144,7 +151,13 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
   // PF wages follow the ceiling in force on each day of the month (15,000, then 25,000 from 17 Sep 2026): pfRule.ts.
   // The PF rates and ceilings are the policy's (Settings → PF), so a change in the law is an edit, not a deploy.
   const pfRules = pfPolicy(policy);
-  const pfCalc = pfWagesForMonth(month, monthDays, hasSalary ? Math.round(earnedNonHra) : 0, pfRules.ceilings);
+  // PT and net pay work on the earned gross rounded to the rupee. The statement's PF wage is that ROUNDED earned gross
+  // less the earned HRA, OT and weekly-off / holiday pay, rounded again (October 2026 statement: Arithoti 26,381 -
+  // 6,518.45 = 19,863, where rounding 19,862.45 directly gives 19,862 and PF one rupee short).
+  const earnedGross = Math.round(earnedFixed + otEarnings + offDayWorkEarnings);
+  const earnedHra = monthDays > 0 ? (hra / monthDays) * payableDays : 0;
+  const earnedForPf = Math.max(0, Math.round(earnedGross - earnedHra - otEarnings - offDayWorkEarnings));
+  const pfCalc = pfWagesForMonth(month, monthDays, hasSalary ? earnedForPf : 0, pfRules.ceilings);
   const pfWages = pfCalc.wages;
   const pf = Math.round(pfWages * pctToRate(pfRules.employeeRatePct));
   const erPf = pf; // the employer pays the same share as the employee
@@ -158,7 +171,6 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
   const esi = esiEligible ? Math.ceil(r2(esiWages * R.esiEmployeeRate)) : 0; // rounded UP, as the statement does
   const erEsic = esiEligible ? Math.round(esiWages * R.esiEmployerRate) : 0;
   // PT is worked out on the earned gross including OT and weekly-off / holiday pay.
-  const earnedGross = Math.round(earnedFixed + otEarnings + offDayWorkEarnings);
   const pt = hasSalary && earnedGross >= R.ptGrossThreshold ? R.ptMonthly : 0;
   const ptInDeductions = R.ptDeductedFromNet ? pt : 0;
 
@@ -192,6 +204,7 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
     }
     if (otEarnings > 0) earnings.push({ code: 'OT', label: 'Overtime', amount: otEarnings, note: `${r2(totalOtHours)}h @ ₹${r2(exactOtRate)}/h` });
     if (weeklyOffWorkEarnings > 0) earnings.push({ code: 'WEEKLY_OFF_WORK', label: 'Weekly-off Working', amount: weeklyOffWorkEarnings, note: `${weeklyOffWorkDays} day(s) @ ${R.weeklyOffWorkMultiplier}x` });
+    if (weeklyOffNormalEarnings > 0) earnings.push({ code: 'WEEKLY_OFF_NORMAL', label: 'Weekly-off Working (after absence)', amount: weeklyOffNormalEarnings, note: `${weeklyOffNormalDays} day(s) @ ${R.weeklyOffNormalDayMultiplier}x` });
     if (holidayWorkEarnings > 0) earnings.push({ code: 'HOLIDAY_WORK', label: 'Paid-holiday Working', amount: holidayWorkEarnings, note: `${holidayWorkDays} day(s) @ ${R.holidayWorkMultiplier}x` });
     if (attendanceBonus > 0) earnings.push({ code: 'ATTN_BONUS', label: 'Other / Attendance Bonus', amount: attendanceBonus });
     if (incrementAmount > 0) earnings.push({ code: 'INCREMENT', label: 'Increments / Reimbursements', amount: incrementAmount });
@@ -284,6 +297,9 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
     holidayWorkAutoDays: holidayWorkAuto,
     offDayWorkOverridden,
     weeklyOffWorkEarnings,
+    weeklyOffNormalDays,
+    weeklyOffNormalAutoDays: weeklyOffNormalAuto,
+    weeklyOffNormalEarnings,
     holidayWorkEarnings,
     grossEarnings,
     employerPf: erPf,
@@ -336,6 +352,7 @@ function withPayslip(row: EmployeePayrollSummary): EmployeePayrollSummary {
   const deductions: PayslipLine[] = [];
   if (row.otEarnings > 0) earnings.push({ code: 'OT', label: 'Overtime', amount: row.otEarnings });
   if ((row.weeklyOffWorkEarnings ?? 0) > 0) earnings.push({ code: 'WEEKLY_OFF_WORK', label: 'Weekly-off Working', amount: row.weeklyOffWorkEarnings! });
+  if ((row.weeklyOffNormalEarnings ?? 0) > 0) earnings.push({ code: 'WEEKLY_OFF_NORMAL', label: 'Weekly-off Working (after absence)', amount: row.weeklyOffNormalEarnings! });
   if ((row.holidayWorkEarnings ?? 0) > 0) earnings.push({ code: 'HOLIDAY_WORK', label: 'Paid-holiday Working', amount: row.holidayWorkEarnings! });
   if ((row.sundayEarnings ?? 0) > 0) earnings.push({ code: 'SUNDAY', label: 'Weekly-off / Holiday Working (legacy)', amount: row.sundayEarnings! });
   if (row.lopDeduction > 0) deductions.push({ code: 'LOP', label: 'Loss of Pay', amount: row.lopDeduction });

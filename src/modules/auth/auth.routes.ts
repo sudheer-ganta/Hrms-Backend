@@ -25,9 +25,10 @@ export const loginLimiters = [loginPerIp, loginPerAccount];
 router.post('/login', loginPerIp, loginPerAccount, authController.login);
 
 // AUTHENTICATED
-router.get('/me', ...access.AUTHENTICATED, authController.getMe);
-router.post('/logout', ...access.AUTHENTICATED, authController.logout);
-router.post('/change-password', ...access.AUTHENTICATED, authController.changePassword);
+// ACCOUNT_SELF: reachable while a first-login password change is still pending.
+router.get('/me', ...access.ACCOUNT_SELF, authController.getMe);
+router.post('/logout', ...access.ACCOUNT_SELF, authController.logout);
+router.post('/change-password', ...access.ACCOUNT_SELF, authController.changePassword);
 
 // SUPER_ADMIN_ONLY: user management
 router.post('/users', ...access.SUPER_ADMIN_ONLY, authController.createUser);
