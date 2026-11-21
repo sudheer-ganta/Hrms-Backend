@@ -6,11 +6,15 @@ import { ENV } from '../../config/env.js';
 import { isDbConnected } from '../../config/db.js';
 import { addDays, istToday } from '../../utils/istTime.js';
 import { revisionService } from '../realtime/revision.service.js';
+import { isDue, nextDue, describeWindows, SyncWindow } from './syncSchedule.js';
 
 export interface SchedulerStatus {
   isRunning: boolean;
   enabled: boolean;
   intervalMinutes: number;
+  /** The time windows in use (empty = plain spacing mode), and the same in plain words. */
+  windows: SyncWindow[];
+  scheduleText: string[];
   lastRunAt: string | null;
   nextRunAt: string | null;
   totalRuns: number;
@@ -25,7 +29,7 @@ export interface SchedulerStatus {
 // several instances never produces concurrent syncs.
 const LeaseModel =
   mongoose.models.SchedulerLease ||
-  mongoose.model('SchedulerLease', new Schema({ _id: String, owner: String, leaseUntil: Date }, { collection: 'scheduler_leases' }));
+  mongoose.model('SchedulerLease', new Schema({ _id: String, owner: String, leaseUntil: Date, lastCycleAt: Date }, { collection: 'scheduler_leases' }));
 
 const BACKFILL_EVERY_MS = 6 * 60 * 60_000;
 const BACKFILL_PREVIOUS_MONTH_DAYS = 7;
@@ -72,8 +76,62 @@ export class SyncScheduler {
     if (!ENV.SCHEDULER_ENABLED) return;
     const ms = Math.max(1, intervalMinutes) * 60_000;
     this.active = true;
-    this.schedule(ms, 10_000);
-    console.log(`[SyncScheduler] Started: every ${intervalMinutes} minute(s).`);
+    if (this.windows().length) {
+      this.scheduleTick(10_000);
+      console.log(`[SyncScheduler] Started on a time schedule: ${describeWindows(this.windows()).join('; ')}.`);
+    } else {
+      this.schedule(ms, 10_000);
+      console.log(`[SyncScheduler] Started: every ${intervalMinutes} minute(s).`);
+    }
+  }
+
+  private windows(): SyncWindow[] {
+    return policyService.getSettings().scheduler.windows ?? [];
+  }
+
+  /**
+   * Time-window mode: wake once a minute (a cheap local check, no machine call) and start an update only when
+   * the schedule says one is due. Windows are read fresh each minute, so edits in Settings apply without a restart.
+   */
+  private scheduleTick(firstDelayMs?: number): void {
+    if (!this.active) return;
+    const now = Date.now();
+    const delay = firstDelayMs ?? 60_000 - (now % 60_000) + 1_000; // just after the next minute starts
+    this.timer = setTimeout(async () => {
+      try {
+        const windows = this.windows();
+        if (windows.length) {
+          const last = await this.lastCycleAt();
+          if (isDue(new Date(), last, windows)) await this.executeCycle();
+        } else {
+          // Windows were cleared in Settings: continue in plain spacing mode.
+          this.start(policyService.getSettings().scheduler.intervalMinutes);
+          return;
+        }
+      } catch (e: any) { console.error('[SyncScheduler] cycle error:', e?.message); }
+      this.refreshNextRun();
+      this.scheduleTick();
+    }, delay);
+    this.timer.unref?.();
+    this.refreshNextRun();
+  }
+
+  /** When the previous update started: the shared record when the database has one (so instances agree), else this instance's memory. */
+  private async lastCycleAt(): Promise<Date | null> {
+    let shared: Date | null = null;
+    if (isDbConnected()) {
+      try { shared = ((await LeaseModel.findById('sync').lean()) as any)?.lastCycleAt ?? null; } catch { /* use memory */ }
+    }
+    const mine = this.lastRunAt ? new Date(this.lastRunAt) : null;
+    if (shared && mine) return shared > mine ? shared : mine;
+    return shared ?? mine;
+  }
+
+  private refreshNextRun(): void {
+    const windows = this.windows();
+    if (!this.active || !windows.length) return;
+    const next = nextDue(new Date(), this.lastRunAt ? new Date(this.lastRunAt) : null, windows);
+    this.nextRunAt = next ? next.toISOString() : null;
   }
 
   public stop(log = true): void {
@@ -90,6 +148,8 @@ export class SyncScheduler {
     this.nextRunAt = new Date(Date.now() + firstDelayMs).toISOString();
     this.timer = setTimeout(async () => {
       try { await this.executeCycle(); } catch (e: any) { console.error('[SyncScheduler] cycle error:', e?.message); }
+      // Time windows were added in Settings: switch to the schedule without a restart.
+      if (this.windows().length) { this.start(policyService.getSettings().scheduler.intervalMinutes); return; }
       const current = Math.max(1, policyService.getSettings().scheduler.intervalMinutes) * 60_000;
       this.schedule(current ?? intervalMs);
     }, firstDelayMs);
@@ -122,6 +182,8 @@ export class SyncScheduler {
       isRunning: this.active,
       enabled: s.enabled,
       intervalMinutes: s.intervalMinutes,
+      windows: s.windows ?? [],
+      scheduleText: describeWindows(s.windows ?? []),
       lastRunAt: this.lastRunAt,
       nextRunAt: this.nextRunAt,
       totalRuns: this.totalRuns,
@@ -139,6 +201,10 @@ export class SyncScheduler {
     if (!this.holdsLease && !manual) return { skipped: 'another instance holds the scheduler lease' };
     this.cycleRunning = true;
     this.lastRunAt = new Date().toISOString();
+    if (this.holdsLease) {
+      // Record the start time where every instance can see it, so a second instance never repeats this update.
+      try { await LeaseModel.updateOne({ _id: 'sync' }, { $set: { lastCycleAt: new Date(this.lastRunAt) } }); } catch { /* memory copy still applies */ }
+    }
     try {
       const today = istToday();
       const opts = { fromDate: addDays(today, -1), toDate: today, triggeredBy: 'SCHEDULED' as const };

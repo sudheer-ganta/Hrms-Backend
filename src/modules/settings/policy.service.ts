@@ -10,6 +10,14 @@ import { DAY_NAME_LIST, DayName, TIME_RE, isValidBusinessDate, hhmmToMinutes } f
 import { requireDb } from '../../config/db.js';
 import { ENV } from '../../config/env.js';
 import { optionalNumber, requireObject } from '../../utils/validate.js';
+import type { SyncWindowConfig } from './policy.types.js';
+
+/** Opening schedule for the automatic machine update (IST): morning arrivals, evening departures, then hourly through the night; quiet in the middle of the day. */
+export const DEFAULT_SYNC_WINDOWS: SyncWindowConfig[] = [
+  { from: '09:00', to: '10:30', everyMinutes: 30 },
+  { from: '17:30', to: '19:00', everyMinutes: 30 },
+  { from: '19:00', to: '09:00', everyMinutes: 60 },
+];
 
 const POLICY_KEY = 'global_hrms_policy';
 
@@ -31,7 +39,7 @@ export const DEFAULT_SETTINGS: HRMSPolicySettings = {
   leaves: { casualLeave: 12, sickLeave: 12, earnedLeave: 15, compOff: 2 },
   weeklyOffDays: ['SUNDAY'],
   holidays: [],
-  scheduler: { enabled: true, intervalMinutes: 5 },
+  scheduler: { enabled: true, intervalMinutes: 5, windows: DEFAULT_SYNC_WINDOWS.map((w) => ({ ...w })) },
   ess: { geofenceMode: 'ENFORCE' },
   // Opening values reproduce payroll.config.ts; from here on HR edits them in Settings instead of the code.
   statutory: {
@@ -162,7 +170,7 @@ function normalizeCeilings(raw: any, base: PfCeilingRow[]): PfCeilingRow[] {
 }
 
 // Explicit allow-list per sub-object so removed legacy fields can never leak out of stored documents.
-function mergeWithDefaults(doc: any): HRMSPolicySettings {
+export function mergeWithDefaults(doc: any): HRMSPolicySettings {
   const c = doc || {};
   const D = DEFAULT_SETTINGS;
   const positive = (v: any, d: number) => (typeof v === 'number' && v > 0 ? v : d);
@@ -190,6 +198,12 @@ function mergeWithDefaults(doc: any): HRMSPolicySettings {
     scheduler: {
       enabled: c.scheduler?.enabled ?? D.scheduler.enabled,
       intervalMinutes: positive(c.scheduler?.intervalMinutes, D.scheduler.intervalMinutes),
+      // Not stored yet (older policy) -> the opening schedule; stored as an empty list -> windows off, spacing mode.
+      windows: Array.isArray(c.scheduler?.windows)
+        ? c.scheduler.windows
+            .filter((w: any) => w && TIME_RE.test(String(w.from)) && TIME_RE.test(String(w.to)) && Number(w.everyMinutes) >= 1)
+            .map((w: any) => ({ from: String(w.from), to: String(w.to), everyMinutes: Math.floor(Number(w.everyMinutes)) }))
+        : D.scheduler.windows.map((w) => ({ ...w })),
     },
     ess: { geofenceMode: c.ess?.geofenceMode === 'OFF' ? 'OFF' : 'ENFORCE' },
     statutory: {
@@ -301,6 +315,18 @@ export function validatePolicyUpdate(input: unknown): Partial<HRMSPolicySettings
     if (sc.enabled !== undefined) out.scheduler.enabled = Boolean(sc.enabled);
     const i = optionalNumber(sc.intervalMinutes, 'scheduler.intervalMinutes', { min: 1, max: 1440 });
     if (i !== undefined) out.scheduler.intervalMinutes = Math.floor(i);
+    if (sc.windows !== undefined) {
+      if (!Array.isArray(sc.windows) || sc.windows.length > 8) bad('scheduler.windows', 'Must be a list of at most 8 time windows');
+      out.scheduler.windows = (sc.windows as unknown[]).map((raw, idx) => {
+        const w = requireObject(raw, `scheduler.windows[${idx}]`);
+        if (typeof w.from !== 'string' || !TIME_RE.test(w.from)) bad(`scheduler.windows[${idx}].from`, 'Must be HH:mm');
+        if (typeof w.to !== 'string' || !TIME_RE.test(w.to)) bad(`scheduler.windows[${idx}].to`, 'Must be HH:mm');
+        if (w.from === w.to) bad(`scheduler.windows[${idx}]`, 'Start and end must be different');
+        const every = optionalNumber(w.everyMinutes, `scheduler.windows[${idx}].everyMinutes`, { min: 5, max: 1440 });
+        if (every === undefined) bad(`scheduler.windows[${idx}].everyMinutes`, 'Required (5 to 1440 minutes)');
+        return { from: w.from as string, to: w.to as string, everyMinutes: Math.floor(every as number) };
+      });
+    }
   }
   if (body.ess !== undefined) {
     const e = requireObject(body.ess, 'ess');

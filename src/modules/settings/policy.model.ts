@@ -62,6 +62,11 @@ const PolicySchema = new Schema<PolicyDocument>(
     scheduler: {
       enabled: { type: Boolean, default: true },
       intervalMinutes: { type: Number, default: 5 },
+      // No array default: an older policy without this field must read as "not set" so the opening schedule applies.
+      windows: {
+        type: [{ _id: false, from: { type: String, required: true }, to: { type: String, required: true }, everyMinutes: { type: Number, required: true } }],
+        default: undefined,
+      },
     },
     ess: {
       geofenceMode: { type: String, enum: ['ENFORCE', 'OFF'], default: 'ENFORCE' },

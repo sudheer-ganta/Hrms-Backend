@@ -68,9 +68,18 @@ export interface LeaveQuotaConfig {
   compOff: number;
 }
 
+export interface SyncWindowConfig {
+  from: string;         // "HH:mm" IST
+  to: string;           // "HH:mm" IST; may be earlier than `from` (window crosses midnight)
+  everyMinutes: number; // fetch this often while inside the window
+}
+
 export interface SyncSchedulerConfig {
   enabled: boolean;
+  /** Used only when `windows` is empty (fetch around the clock at this spacing). */
   intervalMinutes: number;
+  /** When present, the automatic update runs only inside these windows and is quiet outside them. */
+  windows: SyncWindowConfig[];
 }
 
 export interface EssConfig {

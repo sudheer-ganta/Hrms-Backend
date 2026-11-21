@@ -2,6 +2,7 @@ import { HRMSPolicySettings, ShiftConfig } from './policy.types.js';
 import { pfPolicy, isOvernightShift } from './policy.service.js';
 import { PAYROLL_RULES as R } from '../payroll/payroll.config.js';
 import { hhmmToMinutes, minutesToHhmm } from '../../utils/istTime.js';
+import { describeWindows } from '../sync/syncSchedule.js';
 
 /**
  * The company rulebook, as plain sentences, built from the values the system really uses (the live policy and the payroll
@@ -176,7 +177,14 @@ export function buildRules(policy: HRMSPolicySettings): RulesDocument {
         { title: 'Location check', detail: policy.ess.geofenceMode === 'ENFORCE' ? 'A website punch from outside the office location is refused. Places with no location set are not checked.' : 'Website punches are not checked for location.' },
         { title: 'Double tap', detail: 'A second website punch within 60 seconds of the last one is refused ("please wait a minute").' },
         { title: 'Weak GPS', detail: 'When the location check is on, a punch is refused if the phone\'s location is off by more than 300 metres.' },
-        { title: 'Machine updates', detail: policy.scheduler.enabled ? `Punches are collected from the machines every ${policy.scheduler.intervalMinutes} minute(s) while the server is running.` : 'Automatic update is off. Use "Update attendance from machines" to collect punches.' },
+        {
+          title: 'Machine updates',
+          detail: !policy.scheduler.enabled
+            ? 'Automatic update is off. Use "Update attendance from machines" to collect punches.'
+            : policy.scheduler.windows?.length
+            ? `Punches are collected from the machines at set times only (${describeWindows(policy.scheduler.windows).join('; ')}). Nothing is collected between the windows, and logging in never triggers a collection.`
+            : `Punches are collected from the machines every ${policy.scheduler.intervalMinutes} minute(s) while the server is running.`,
+        },
       ],
     },
   ];
