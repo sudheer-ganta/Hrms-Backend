@@ -4,6 +4,7 @@ import { access, AuthRequest } from '../../middleware/auth.middleware.js';
 import { authService } from '../auth/auth.service.js';
 import { ApiError, handle } from '../../utils/apiError.js';
 import { streamTicketService } from './streamTicket.service.js';
+import { streamRegistry } from './streamRegistry.js';
 
 const router = Router();
 
@@ -11,6 +12,11 @@ const router = Router();
 router.get('/version', (_req: Request, res: Response) => {
   res.json({ success: true, data: revisionService.getRevision() });
 });
+
+type StreamRequest = Request & { streamAccount?: { userId: string; tokenVersion: number } };
+
+/** Heartbeat interval. Every beat also re-checks that the account is still active and on the same session version. */
+export const realtimeConfig = { heartbeatMs: 20_000 };
 
 // Step 1: an authenticated client (Authorization header) asks for a short-lived, single-use ticket.
 router.post('/ticket', ...access.AUTHENTICATED, handle(async (req: AuthRequest, res: Response) => {
@@ -30,11 +36,13 @@ const requireStreamTicket = handle(async (req: Request, _res: Response, next: Ne
   if (!state || state.tokenVersion !== issued.tokenVersion || state.user.mustChangePassword) {
     throw ApiError.unauthenticated('Invalid, expired or revoked token.');
   }
+  (req as StreamRequest).streamAccount = { userId: issued.userId, tokenVersion: issued.tokenVersion };
   next();
 });
 
 // Server-Sent Events stream for real-time invalidation across users & devices
 router.get('/stream', requireStreamTicket, (req: Request, res: Response) => {
+  const account = (req as StreamRequest).streamAccount!;
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache, no-transform',
@@ -56,20 +64,36 @@ router.get('/stream', requireStreamTicket, (req: Request, res: Response) => {
 
   revisionService.on('change', onChange);
 
-  // Keep-alive heartbeat every 20 seconds
-  const heartbeat = setInterval(() => {
-    try {
-      res.write(': heartbeat\n\n');
-    } catch {
-      clearInterval(heartbeat);
-    }
-  }, 20000);
-
-  req.on('close', () => {
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
     clearInterval(heartbeat);
+    unregister();
     revisionService.off('change', onChange);
-    res.end();
-  });
+    try { res.end(); } catch { /* already gone */ }
+  };
+  // Session revoked (logout, password change, deactivation...) => close at once.
+  const unregister = streamRegistry.register(account.userId, close);
+
+  // Heartbeat + re-validation. Fails closed: if the account cannot be confirmed, the stream ends and the client
+  // reconnects with a new ticket (or falls back to polling).
+  let checking = false;
+  const heartbeat = setInterval(async () => {
+    if (checking || closed) return;
+    checking = true;
+    try {
+      const state = await authService.getActiveAccountState(account.userId);
+      if (!state || state.tokenVersion !== account.tokenVersion) return close();
+      if (!closed) res.write(': heartbeat\n\n');
+    } catch {
+      close();
+    } finally {
+      checking = false;
+    }
+  }, realtimeConfig.heartbeatMs);
+
+  req.on('close', close);
 });
 
 export default router;

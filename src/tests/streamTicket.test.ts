@@ -2,6 +2,8 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startHarness, mongodAvailable, Harness } from './helpers.js';
 import { streamTicketService, TICKET_TTL_MS } from '../modules/realtime/streamTicket.service.js';
+import { streamRegistry } from '../modules/realtime/streamRegistry.js';
+import { realtimeConfig } from '../modules/realtime/realtime.routes.js';
 
 const SKIP = !mongodAvailable() ? 'no local mongod available (set MONGOMS_SYSTEM_BINARY)' : false;
 
@@ -137,5 +139,103 @@ describe('S-1 realtime stream authentication (integration)', { skip: SKIP }, () 
     assert.equal((await openStream(`?ticket=${ticket}x`)).status, 401);
     assert.equal((await openStream('?ticket=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')).status, 401);
     assert.equal((await openStream(`?ticket[]=${ticket}`)).status, 401);
+  });
+
+  // ---- open connections, concurrency, logging ----
+
+  const openLive = async (ticket: string) => {
+    const ctl = new AbortController();
+    const res = await fetch(`${h.base}/realtime/stream?ticket=${encodeURIComponent(ticket)}`, { signal: ctl.signal });
+    const reader = res.status === 200 ? res.body!.getReader() : null;
+    if (reader) await reader.read(); // the init event
+    return { status: res.status, reader, ctl };
+  };
+  /** Resolves true if the server ends the stream within `ms`, false if it is still open. */
+  const endsWithin = async (reader: ReadableStreamDefaultReader<Uint8Array>, ms: number) => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+      const r = await Promise.race([reader.read(), new Promise<'tick'>((ok) => setTimeout(() => ok('tick'), 50))]);
+      if (r !== 'tick' && r.done) return true;
+    }
+    return false;
+  };
+  const loginJwt = async (id: string) =>
+    (await h.call('POST', '/auth/login', { body: { identifier: id, password: 'Test-pass-12345' } })).body.data.token as string;
+
+  test('concurrent attempts to use one ticket: exactly one succeeds', async () => {
+    const ticket = await getTicket(h.tokens.founder);
+    const results = await Promise.all(Array.from({ length: 25 }, () => openStream(`?ticket=${ticket}`)));
+    assert.equal(results.filter((r) => r.status === 200).length, 1);
+    assert.equal(results.filter((r) => r.status === 401).length, 24);
+  });
+
+  test('an open stream is closed immediately when the user logs out', async () => {
+    const jwt = await loginJwt('e2@test.local');
+    const live = await openLive(await getTicket(jwt));
+    assert.equal(live.status, 200);
+    assert.equal(streamRegistry.count() > 0, true);
+    assert.equal((await h.call('POST', '/auth/logout', { token: jwt })).status, 200);
+    assert.equal(await endsWithin(live.reader!, 2000), true, 'stream must end on logout (heartbeat is 20 s, so this is the immediate path)');
+    live.ctl.abort();
+  });
+
+  test('an open stream is closed when the sessions of the user are revoked ("log out everywhere")', async () => {
+    const jwt = await loginJwt('e2@test.local');
+    const live = await openLive(await getTicket(jwt));
+    const me = (await h.call('GET', '/auth/me', { token: jwt })).body.data;
+    await h.services.authService.revokeSessions(me.id);
+    assert.equal(await endsWithin(live.reader!, 2000), true);
+    live.ctl.abort();
+  });
+
+  test('an open stream is closed when the account is deactivated or deleted behind the registry back (heartbeat re-check)', async () => {
+    const before = realtimeConfig.heartbeatMs;
+    realtimeConfig.heartbeatMs = 100;
+    try {
+      const jwt = await loginJwt('e2@test.local');
+      const live = await openLive(await getTicket(jwt));
+      await h.models.UserModel.updateOne({ email: 'e2@test.local' }, { status: 'inactive' }); // direct DB write: no registry call
+      assert.equal(await endsWithin(live.reader!, 3000), true, 'heartbeat must notice the account is no longer active');
+      live.ctl.abort();
+    } finally {
+      realtimeConfig.heartbeatMs = before;
+      await h.models.UserModel.updateOne({ email: 'e2@test.local' }, { status: 'active' });
+    }
+  });
+
+  test('a healthy stream stays open across heartbeats and is unregistered when the client disconnects', async () => {
+    const before = realtimeConfig.heartbeatMs;
+    realtimeConfig.heartbeatMs = 100;
+    try {
+      const live = await openLive(await getTicket(h.tokens.founder));
+      assert.equal(await endsWithin(live.reader!, 600), false, 'must not be closed while the session is valid');
+      const n = streamRegistry.count();
+      live.ctl.abort();
+      for (let i = 0; i < 40 && streamRegistry.count() >= n; i++) await new Promise((r) => setTimeout(r, 50));
+      assert.ok(streamRegistry.count() < n, 'closed connection must leave the registry (no leak)');
+    } finally {
+      realtimeConfig.heartbeatMs = before;
+    }
+  });
+
+  test('neither tickets nor JWTs appear in server logs', async () => {
+    const lines: string[] = [];
+    const orig = { log: console.log, error: console.error, warn: console.warn, info: console.info };
+    for (const k of Object.keys(orig) as Array<keyof typeof orig>) console[k] = (...a: unknown[]) => { lines.push(a.map(String).join(' ')); };
+    const jwt = h.tokens.superAdmin;
+    const ticket = await getTicket(jwt);
+    try {
+      await openStream(`?ticket=${ticket}`);          // success
+      await openStream(`?ticket=${ticket}`);          // replay (401)
+      await openStream(`?token=${jwt}`);              // JWT in URL (401)
+      await fetch(`${h.base}/employees?token=${jwt}`); // JWT in URL on a normal route (401)
+      await new Promise((r) => setTimeout(r, 100));
+    } finally {
+      Object.assign(console, orig);
+    }
+    assert.ok(lines.some((l) => l.includes('/realtime/stream')), 'sanity: requests were logged');
+    const all = lines.join(String.fromCharCode(10));
+    assert.ok(!all.includes(ticket), 'ticket leaked into logs');
+    assert.ok(!all.includes(jwt), 'JWT leaked into logs');
   });
 });

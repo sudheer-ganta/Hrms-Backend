@@ -1,3 +1,4 @@
+import { streamRegistry } from '../realtime/streamRegistry.js';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { UserModel, UserDocument } from './user.model.js';
@@ -156,6 +157,7 @@ export class AuthService {
     if (String(user._id) === actingUserId) throw ApiError.rule('You cannot delete your own account.');
     if (user.role === 'SUPER_ADMIN') throw ApiError.rule('A Super Admin account cannot be deleted.');
     await UserModel.findByIdAndDelete(userId);
+    streamRegistry.closeForUser(String(userId));
   }
 
   public async toggleStatus(userId: string, actingUserId: string): Promise<IUser> {
@@ -167,6 +169,7 @@ export class AuthService {
     user.status = user.status === 'active' ? 'inactive' : 'active';
     user.tokenVersion = (user.tokenVersion || 0) + 1; // revoke existing sessions immediately
     await user.save();
+    streamRegistry.closeForUser(String(user._id));
     return toDto(user);
   }
 
@@ -180,6 +183,7 @@ export class AuthService {
     user.tokenVersion = (user.tokenVersion || 0) + 1;
     user.mustChangePassword = true; // admin-chosen password: user must set their own at next login
     await user.save();
+    streamRegistry.closeForUser(String(user._id));
   }
 
   /** Self-service change; returns a fresh token because the old one is revoked. */
@@ -198,6 +202,7 @@ export class AuthService {
     user.tokenVersion = (user.tokenVersion || 0) + 1;
     user.mustChangePassword = false;
     await user.save();
+    streamRegistry.closeForUser(String(user._id));
     return { token: this.generateToken(user), user: toDto(user) };
   }
 
@@ -205,6 +210,7 @@ export class AuthService {
   public async revokeSessions(userId: string): Promise<void> {
     requireDb();
     await UserModel.updateOne({ _id: userId }, { $inc: { tokenVersion: 1 } });
+    streamRegistry.closeForUser(String(userId));
   }
 }
 
