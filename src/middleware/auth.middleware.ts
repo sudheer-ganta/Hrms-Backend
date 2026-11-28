@@ -12,9 +12,9 @@ export interface AuthRequest extends Request {
 const makeRequireAuth = (allowPendingPasswordChange: boolean) =>
   handle(async (req: AuthRequest, _res: Response, next: NextFunction) => {
     const header = req.headers.authorization;
-    const token = (header && header.startsWith('Bearer '))
-      ? header.slice(7).trim()
-      : (typeof req.query.token === 'string' ? req.query.token.trim() : null);
+    // Header only. A JWT in the URL would end up in proxy / platform logs and browser history (the realtime stream
+    // uses its own short-lived single-use ticket instead, see realtime/streamTicket.service.ts).
+    const token = (header && header.startsWith('Bearer ')) ? header.slice(7).trim() : null;
 
     if (!token) throw ApiError.unauthenticated('Missing or invalid token.');
     const user = await authService.authenticateToken(token);

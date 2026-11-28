@@ -76,6 +76,14 @@ export class AuthService {
     return toDto(user);
   }
 
+  /** Current state of an account for the realtime stream: null unless it exists and is active. */
+  public async getActiveAccountState(userId: string): Promise<{ user: IUser; tokenVersion: number } | null> {
+    requireDb();
+    const user = await UserModel.findById(userId).lean();
+    if (!user || user.status !== 'active') return null;
+    return { user: toDto(user), tokenVersion: user.tokenVersion || 0 };
+  }
+
   public async login(identifier: string, password: string): Promise<AuthResponse> {
     requireDb();
     const id = String(identifier || '').trim();
