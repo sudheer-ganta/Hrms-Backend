@@ -26,6 +26,17 @@ export interface DayKey {
 const keyOf = (k: DayKey) => `${k.employeeCode}|${k.businessDate}`;
 const hasTime = (t?: string | null) => !!t && t !== '--:--';
 
+/** Keeps the first punch of each burst: a punch within `gapMs` of the last KEPT punch is dropped. Input must be time-ordered. */
+export function dropRepeatPunches<T extends { punchDateTime: Date }>(punches: T[], gapMs: number): T[] {
+  const out: T[] = [];
+  for (const p of punches) {
+    const prev = out[out.length - 1];
+    if (prev && p.punchDateTime.getTime() - prev.punchDateTime.getTime() < gapMs) continue;
+    out.push(p);
+  }
+  return out;
+}
+
 class AttendanceDayService {
   /**
    * PURE: merges raw punches, vendor daily summaries and active adjustments of ONE employee-day
@@ -39,14 +50,25 @@ class AttendanceDayService {
     const rank = (r: any) => (r.workMinutes || 0) * 10 + (hasTime(r.outTime) ? 5 : 0) + (String(r.status).toUpperCase() === 'P' ? 1 : 0);
     const vendor: any = [...vendorRows].sort((a, b) => rank(b) - rank(a))[0] || null;
 
+    // A repeat within the minimum gap (pressed twice, or "out" pressed by mistake right after "in") is not a real punch.
+    const gapMs = Math.max(0, policy.punches?.minGapMinutes ?? 0) * 60_000;
+    const kept = gapMs > 0 ? dropRepeatPunches(punches, gapMs) : punches;
+    const vendorIn = (r: any) => (hasTime(r?.inTime) ? hhmmToMinutes(r.inTime) : null);
+    const vendorOut = (r: any) => (hasTime(r?.outTime) ? hhmmToMinutes(r.outTime) : null);
+    // The machine's own day summary has the same trap: its OUT a minute after its IN is the mistake, not a check-out.
+    const vendorIsRepeat = (r: any) => {
+      const i = vendorIn(r); const o = vendorOut(r);
+      return gapMs > 0 && i !== null && o !== null && o >= i && (o - i) * 60_000 < gapMs;
+    };
+
     let firstIn: string | null = null;
     let lastOut: string | null = null;
     let spanMinutes = 0;
-    if (punches.length) {
-      const first = punches[0].punchDateTime as Date;
-      const last = punches[punches.length - 1].punchDateTime as Date;
+    if (kept.length) {
+      const first = kept[0].punchDateTime as Date;
+      const last = kept[kept.length - 1].punchDateTime as Date;
       firstIn = istTimeFromInstant(first);
-      if (punches.length > 1 && last.getTime() - first.getTime() >= 60_000) {
+      if (kept.length > 1 && last.getTime() - first.getTime() >= 60_000) {
         lastOut = istTimeFromInstant(last);
         spanMinutes = Math.round((last.getTime() - first.getTime()) / 60_000);
       }
@@ -54,13 +76,13 @@ class AttendanceDayService {
     const overnight = isOvernightShift(policy.shift);
     if (vendor) {
       const vIn = hasTime(vendor.inTime) ? vendor.inTime : null;
-      const vOut = hasTime(vendor.outTime) ? vendor.outTime : null;
+      const vOut = hasTime(vendor.outTime) && !vendorIsRepeat(vendor) ? vendor.outTime : null;
       if (!firstIn) firstIn = vIn;
       else if (vIn && !overnight && (hhmmToMinutes(vIn) ?? 1e9) < (hhmmToMinutes(firstIn) ?? 1e9)) firstIn = vIn;
       if (!lastOut) lastOut = vOut;
       else if (vOut && !overnight && (hhmmToMinutes(vOut) ?? -1) > (hhmmToMinutes(lastOut) ?? -1)) lastOut = vOut;
     }
-    const vendorWork = vendor ? Number(vendor.workMinutes) || parseWorkTimeToMinutes(vendor.workTime) : 0;
+    const vendorWork = vendor && !vendorIsRepeat(vendor) ? Number(vendor.workMinutes) || parseWorkTimeToMinutes(vendor.workTime) : 0;
     const workMinutes = vendorWork > 0 ? vendorWork : spanMinutes;
 
     const origins = new Set<AttendanceOrigin>();

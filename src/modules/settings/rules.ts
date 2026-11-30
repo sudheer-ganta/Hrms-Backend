@@ -176,6 +176,7 @@ export function buildRules(policy: HRMSPolicySettings): RulesDocument {
       rules: [
         { title: 'Location check', detail: policy.ess.geofenceMode === 'ENFORCE' ? 'A website punch from outside the office location is refused. Places with no location set are not checked.' : 'Website punches are not checked for location.' },
         { title: 'Double tap', detail: 'A second website punch within 60 seconds of the last one is refused ("please wait a minute").' },
+        { title: 'Repeat punch on a machine', detail: policy.punches.minGapMinutes > 0 ? `A machine punch within ${policy.punches.minGapMinutes} minutes of the one before it is treated as pressed by mistake and ignored. Someone who punches in and presses again a minute later is still checked in; the real check-out later in the day ends the day.` : 'Every machine punch counts, even one a minute after the last.' },
         { title: 'Weak GPS', detail: 'When the location check is on, a punch is refused if the phone\'s location is off by more than 300 metres.' },
         {
           title: 'Machine updates',

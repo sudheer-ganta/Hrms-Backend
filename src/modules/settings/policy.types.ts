@@ -25,6 +25,14 @@ export interface TimeWindow {
   end: string;   // "21:00"
 }
 
+export interface PunchConfig {
+  /**
+   * A punch within this many minutes of the one before it is an accidental repeat (pressed twice, pressed "out" by
+   * mistake right after "in") and is ignored: it can neither start nor end the day. 0 = every punch counts.
+   */
+  minGapMinutes: number;
+}
+
 export interface OvertimeConfig {
   enabled: boolean;
   hoursPerDay: number; // OT hourly-wage divisor (default 8)
@@ -122,6 +130,8 @@ export interface HRMSPolicySettings {
   holidays: CompanyHoliday[];
   scheduler: SyncSchedulerConfig;
   ess: EssConfig;
+  /** How raw machine / website punches are read into a day. */
+  punches: PunchConfig;
   statutory: StatutoryConfig;
   updatedAt: string;
 }

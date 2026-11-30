@@ -41,6 +41,7 @@ export const DEFAULT_SETTINGS: HRMSPolicySettings = {
   holidays: [],
   scheduler: { enabled: true, intervalMinutes: 5, windows: DEFAULT_SYNC_WINDOWS.map((w) => ({ ...w })) },
   ess: { geofenceMode: 'ENFORCE' },
+  punches: { minGapMinutes: 10 },
   // Opening values reproduce payroll.config.ts; from here on HR edits them in Settings instead of the code.
   statutory: {
     pf: {
@@ -206,6 +207,7 @@ export function mergeWithDefaults(doc: any): HRMSPolicySettings {
         : D.scheduler.windows.map((w) => ({ ...w })),
     },
     ess: { geofenceMode: c.ess?.geofenceMode === 'OFF' ? 'OFF' : 'ENFORCE' },
+    punches: { minGapMinutes: typeof c.punches?.minGapMinutes === 'number' && c.punches.minGapMinutes >= 0 && c.punches.minGapMinutes <= 120 ? Math.floor(c.punches.minGapMinutes) : D.punches.minGapMinutes },
     statutory: {
       pf: {
         employeeRatePct: positive(c.statutory?.pf?.employeeRatePct, D.statutory.pf.employeeRatePct),
@@ -327,6 +329,11 @@ export function validatePolicyUpdate(input: unknown): Partial<HRMSPolicySettings
         return { from: w.from as string, to: w.to as string, everyMinutes: Math.floor(every as number) };
       });
     }
+  }
+  if (body.punches !== undefined) {
+    const p = requireObject(body.punches, 'punches');
+    const gap = optionalNumber(p.minGapMinutes, 'punches.minGapMinutes', { min: 0, max: 120 });
+    if (gap !== undefined) out.punches = { minGapMinutes: Math.floor(gap) };
   }
   if (body.ess !== undefined) {
     const e = requireObject(body.ess, 'ess');

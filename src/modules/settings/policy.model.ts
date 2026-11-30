@@ -71,6 +71,9 @@ const PolicySchema = new Schema<PolicyDocument>(
     ess: {
       geofenceMode: { type: String, enum: ['ENFORCE', 'OFF'], default: 'ENFORCE' },
     },
+    punches: {
+      minGapMinutes: { type: Number, default: 10, min: 0, max: 120 },
+    },
     statutory: {
       pf: {
         employeeRatePct: { type: Number, default: 12 },
