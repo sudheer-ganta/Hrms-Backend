@@ -45,6 +45,7 @@ export class AttendanceController {
     const rows = await attendanceDayService.listResolved({
       fromDate: from, toDate: to, employeeCode: parseEmp(req.query.employeeCode),
       siteId: asString(req.query.siteId ?? req.query.sourceId), search: asString(req.query.search)?.slice(0, 80),
+      company: parseCompany(req.query.company),
     });
     const filtered = status ? rows.filter((r) => r.status === status) : rows;
     // Summary describes exactly the rows that matched the filters (never wider than the caller's scope).
@@ -75,6 +76,7 @@ export class AttendanceController {
     const result = await attendanceDayService.timesheet({
       fromDate: from ?? to ?? today, toDate: to ?? from ?? today,
       siteId: asString(req.query.siteId ?? req.query.sourceId), search: asString(req.query.search)?.slice(0, 80),
+      company: parseCompany(req.query.company),
     });
     res.json({ success: true, data: result });
   });

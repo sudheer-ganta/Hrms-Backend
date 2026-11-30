@@ -10,6 +10,7 @@ import { AttendanceDayDTO, AttendanceSummary, TimesheetEmployee } from './attend
 import { policyService, isOvernightShift } from '../settings/policy.service.js';
 import { siteService } from '../sites/site.service.js';
 import { employeeMasterService } from '../employees/employeeMaster.service.js';
+import { EmployeeCompany, companyOf } from '../employees/employeeMaster.types.js';
 import { HRMSPolicySettings } from '../settings/policy.types.js';
 import { requireDb } from '../../config/db.js';
 import { normalizeEmpCode } from '../../utils/empCode.js';
@@ -179,7 +180,8 @@ class AttendanceDayService {
     date: string,
     r: ResolvedDay,
     doc: any | undefined,
-    siteNames: Map<string, string>
+    siteNames: Map<string, string>,
+    company?: EmployeeCompany
   ): AttendanceDayDTO {
     const siteId = (doc?.siteId as string | null) ?? null;
     return {
@@ -188,6 +190,7 @@ class AttendanceDayService {
       businessDate: date,
       siteId,
       siteName: siteId ? siteNames.get(siteId) || siteId : null,
+      ...(company ? { company } : {}),
       status: r.status,
       statusLabel: r.statusLabel,
       firstIn: r.firstIn,
@@ -221,7 +224,7 @@ class AttendanceDayService {
 
   /** Resolved rows for stored days in a range (one row per employee per date). */
   public async listResolved(filter: {
-    fromDate?: string; toDate?: string; employeeCode?: string; siteId?: string; search?: string; includeInactive?: boolean;
+    fromDate?: string; toDate?: string; employeeCode?: string; siteId?: string; search?: string; includeInactive?: boolean; company?: EmployeeCompany;
   }): Promise<AttendanceDayDTO[]> {
     requireDb();
     const policy = policyService.getSettings();
@@ -242,17 +245,19 @@ class AttendanceDayService {
     const nameOf = new Map(profiles.map((p) => [p.empCode, p.name]));
     const rulesOf = new Map(profiles.map((p) => [p.empCode, { shiftName: p.shiftName, otEligible: p.otEligible !== false }]));
     const adjustments = await this.loadAdjustments(docs);
+    const companyByCode = new Map(profiles.map((p) => [p.empCode, companyOf(p)]));
     const needle = filter.search?.trim().toLowerCase();
 
     const entries: Array<{ d: any; name: string; resolved: ResolvedDay }> = [];
     for (const d of docs as any[]) {
       if (inactive.has(d.employeeCode)) continue;
+      if (filter.company && (companyByCode.get(d.employeeCode) ?? 'colormyles') !== filter.company) continue;
       const name = nameOf.get(d.employeeCode) || d.employeeName || `Employee ${d.employeeCode}`;
       if (needle && !d.employeeCode.toLowerCase().includes(needle) && !name.toLowerCase().includes(needle)) continue;
       entries.push({ d, name, resolved: resolveDay(d.businessDate, this.toFacts(d, adjustments), { policy, today, ...rulesOf.get(d.employeeCode) }) });
     }
     await this.applyAbsenceRule(entries, docs as any[], adjustments, policy, today, rulesOf);
-    const out: AttendanceDayDTO[] = entries.map((e) => this.toDto(e.d.employeeCode, e.name, e.d.businessDate, e.resolved, e.d, siteNames));
+    const out: AttendanceDayDTO[] = entries.map((e) => this.toDto(e.d.employeeCode, e.name, e.d.businessDate, e.resolved, e.d, siteNames, companyByCode.get(e.d.employeeCode) ?? 'colormyles'));
     out.sort((a, b) => (a.businessDate === b.businessDate ? a.employeeCode.localeCompare(b.employeeCode) : b.businessDate.localeCompare(a.businessDate)));
     return out;
   }
@@ -390,8 +395,8 @@ class AttendanceDayService {
    * One row per employee for the range. The same answer is reused for everyone until the data revision moves (a write,
    * or a sync that stored something) or a minute passes, so reopening the sheet or a second person opening it is instant.
    */
-  public async timesheet(filter: { fromDate: string; toDate: string; siteId?: string; search?: string }): Promise<TimesheetEmployee[]> {
-    const key = `${filter.fromDate}|${filter.toDate}|${filter.siteId ?? ''}|${filter.search ?? ''}`;
+  public async timesheet(filter: { fromDate: string; toDate: string; siteId?: string; search?: string; company?: EmployeeCompany }): Promise<TimesheetEmployee[]> {
+    const key = `${filter.fromDate}|${filter.toDate}|${filter.siteId ?? ''}|${filter.search ?? ''}|${filter.company ?? ''}`;
     const revision = revisionService.getRevision().revision;
     const hit = this.timesheetCache.get(key);
     if (hit && hit.revision === revision && hit.expiresAt > Date.now()) return hit.value;
@@ -401,7 +406,7 @@ class AttendanceDayService {
     return value;
   }
 
-  private async buildTimesheet(filter: { fromDate: string; toDate: string; siteId?: string; search?: string }): Promise<TimesheetEmployee[]> {
+  private async buildTimesheet(filter: { fromDate: string; toDate: string; siteId?: string; search?: string; company?: EmployeeCompany }): Promise<TimesheetEmployee[]> {
     requireDb();
     const policy = policyService.getSettings();
     const today = istToday();
@@ -409,12 +414,12 @@ class AttendanceDayService {
     const needle = filter.search?.trim().toLowerCase();
     const site = filter.siteId && filter.siteId !== 'all' ? filter.siteId.toLowerCase() : undefined;
     const roster = profiles.filter(
-      (p) => p.status === 'active' && (!site || p.location === site) && (!needle || p.empCode.toLowerCase().includes(needle) || p.name.toLowerCase().includes(needle))
+      (p) => p.status === 'active' && (!site || p.location === site) && (!filter.company || companyOf(p) === filter.company) && (!needle || p.empCode.toLowerCase().includes(needle) || p.name.toLowerCase().includes(needle))
     );
     const { resolved, docs } = await this.resolveRange(roster.map((p) => p.empCode), filter.fromDate, filter.toDate, policy, today);
     return roster.map((p) => {
       const t: TimesheetEmployee = {
-        employeeCode: p.empCode, employeeName: p.name, siteId: p.location || null, siteName: p.location ? siteNames.get(p.location) || p.location : null, days: {},
+        employeeCode: p.empCode, employeeName: p.name, siteId: p.location || null, siteName: p.location ? siteNames.get(p.location) || p.location : null, company: companyOf(p), days: {},
         totals: { presentDays: 0, halfDays: 0, leaveDays: 0, absentDays: 0, offDays: 0, missedPunchDays: 0, workMinutes: 0, overtimeMinutes: 0, lateDays: 0 },
       };
       for (const r of resolved.get(p.empCode) || []) {

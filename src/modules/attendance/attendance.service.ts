@@ -5,7 +5,7 @@ import { isOffDay, isPresentLike, isLop } from './attendanceStatus.js';
 import { resolveDay } from './attendanceResolver.js';
 import { IAttendanceRecord, AttendanceQueryFilters, AttendancePaginationResult } from './attendance.types.js';
 import { employeeMasterService } from '../employees/employeeMaster.service.js';
-import { EmployeeProfile, EmployeeCompany } from '../employees/employeeMaster.types.js';
+import { EmployeeProfile, EmployeeCompany, companyOf } from '../employees/employeeMaster.types.js';
 import { outsideEmployment } from '../employees/employment.js';
 import { policyService } from '../settings/policy.service.js';
 import { siteService } from '../sites/site.service.js';
@@ -81,8 +81,6 @@ const rate = (num: number, den: number) => (den > 0 ? Math.round((num / den) * 1
 export const dashboardRoster = (profiles: EmployeeProfile[], date: string, siteId?: string, company?: EmployeeCompany): EmployeeProfile[] =>
   profiles.filter((p) => p.status === 'active' && (!siteId || p.location === siteId) && (!company || companyOf(p) === company) && !outsideEmployment(p, date));
 
-/** The company an employee is paid under: not set = ColorMyles. */
-export const companyOf = (p: Pick<EmployeeProfile, 'company'>): EmployeeCompany => (p.company === 'wellbeing' ? 'wellbeing' : 'colormyles');
 /** A query value → a company filter; anything else (or 'all') = no filter. */
 export const parseCompany = (v: unknown): EmployeeCompany | undefined => (v === 'colormyles' || v === 'wellbeing' ? v : undefined);
 

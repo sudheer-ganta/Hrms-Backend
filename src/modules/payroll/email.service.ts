@@ -6,6 +6,8 @@ const esc = (v: unknown): string =>
   String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const money = (n: number) => Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const COMPANY_ADDRESS = 'Flat No: 43-44/345, 1st Main Road, Banashankari Layout, Bengaluru, Bengaluru Urban, Karnataka - 560049';
+/** Wellbeing's payslip prints its own name and the Budigere address. (Mirrored in the frontend's lib/payslipLayout.ts.) */
+const WELLBEING_ADDRESS = ''; // TODO: the Budigere address, as it should print on Wellbeing payslips
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const shortMonth = (month: string) => { const [y, m] = month.split('-').map(Number); return `${MONTHS[(m || 1) - 1]}_${String(y).slice(-2)}`; };
 const periodLabel = (month: string) => { const [y, m] = month.split('-').map(Number); return `${MONTHS[(m || 1) - 1]}- ${y}`; };
@@ -71,8 +73,8 @@ class EmailService {
     return `<!DOCTYPE html><html><head><meta charset="utf-8"></head>
 <body style="font-family:Arial,sans-serif;background:#f8fafc;margin:0;padding:24px;color:#000">
 <div style="max-width:680px;margin:0 auto;background:#fff;border:1px solid #cbd5e1;padding:20px;font-size:13px">
-  <div style="text-align:center"><div style="font-size:28px;font-weight:bold">COLOR MYLES</div>
-  <div style="font-size:11px;margin-top:6px">${esc(COMPANY_ADDRESS)}</div>
+  <div style="text-align:center"><div style="font-size:28px;font-weight:bold">${s.company === 'wellbeing' ? 'WELLBEING' : 'COLOR MYLES'}</div>
+  ${(s.company === 'wellbeing' ? WELLBEING_ADDRESS : COMPANY_ADDRESS) ? `<div style="font-size:11px;margin-top:6px">${esc(s.company === 'wellbeing' ? WELLBEING_ADDRESS : COMPANY_ADDRESS)}</div>` : ''}
   <div style="font-weight:bold;margin:12px 0">Pay Slip for the period of ${esc(periodLabel(s.month))}</div></div>
   <table style="width:100%;border-collapse:collapse;margin-bottom:12px">
     ${info('Employee Id', s.empCode)}${info('Name', s.name)}${info('Date Of Joining', dotDate(s.doj))}${info('UAN number', s.uanNumber)}
@@ -83,9 +85,12 @@ class EmailService {
     <tr style="font-weight:bold"><td style="${box}" colspan="2">How the ${esc(bk.paidDays)} paid days are made up</td></tr>
     ${days('Days worked', bk.workedDays)}${days('Sundays / weekly offs (paid)', bk.weeklyOffDays)}${days('Paid holidays', bk.holidayDays)}${days('Paid leave', bk.paidLeaveDays)}
     <tr style="font-weight:bold"><td style="${cell}">Total days paid</td><td style="${cell};text-align:right">${esc(bk.paidDays)}</td></tr>
-    ${bk.offDayWork.length ? `<tr style="font-weight:bold"><td style="${box}" colspan="2">Extra pay for working on Sunday / holiday</td></tr>` +
-      bk.offDayWork.map((r) => `<tr><td style="${cell}">${esc(r.label)}: ${esc(r.days)} day(s)</td><td style="${cell};text-align:right">${esc(money(r.amount))}</td></tr>`).join('') : ''}
   </table>
+  ${bk.extraPay.rows.length ? `<table style="width:100%;border-collapse:collapse;margin-bottom:12px;font-size:12px">
+    <tr style="font-weight:bold"><td style="${box}">Extra pay (weekday overtime, Sunday / holiday work)</td><td style="${box};text-align:right">Worked</td><td style="${box};text-align:right">Rate</td><td style="${box};text-align:right">Amount</td></tr>
+    ${bk.extraPay.rows.map((r) => `<tr><td style="${cell}">${esc(r.label)}</td><td style="${cell};text-align:right">${esc(r.quantity)}</td><td style="${cell};text-align:right">${esc(r.rate)}</td><td style="${cell};text-align:right">${esc(money(r.amount))}</td></tr>`).join('')}
+    <tr style="font-weight:bold"><td style="${box}" colspan="3">Total extra pay</td><td style="${box};text-align:right">${esc(money(bk.extraPay.total))}</td></tr>
+  </table>` : ''}
   <table style="width:100%;border-collapse:collapse">
     <tr style="font-weight:bold"><td style="${box}">Earnings</td><td style="${box};text-align:right">Fixed Wages</td><td style="${box};text-align:right">Amount</td><td style="${box}">Deductions</td><td style="${box};text-align:right">Amount</td></tr>
     ${body}

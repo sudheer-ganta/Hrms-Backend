@@ -131,8 +131,12 @@ export class AuthService {
       status: 'active',
       mustChangePassword: true, // the Super Admin chose this password; the user must replace it at first login
     });
+    // The employee's email on file is the one they log in with, so the Employees page always shows their login email.
+    if (input.role === 'EMPLOYEE' && empCode) {
+      const { employeeMasterService } = await import('../employees/employeeMaster.service.js');
+      await employeeMasterService.updateProfile(empCode, { email }, 'login-account').catch(() => undefined);
+    }
     return toDto(created);
-
   }
 
   public async getAllUsers(): Promise<IUser[]> {

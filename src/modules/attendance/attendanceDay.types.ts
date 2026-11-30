@@ -1,4 +1,5 @@
 import { AttendanceOrigin, AttendanceStatus } from './attendanceStatus.js';
+import { EmployeeCompany } from '../employees/employeeMaster.types.js';
 
 /** One employee, one business date, one verdict. The contract every screen consumes. */
 export interface AttendanceDayDTO {
@@ -7,6 +8,8 @@ export interface AttendanceDayDTO {
   businessDate: string;
   siteId: string | null;
   siteName: string | null;
+  /** The company the employee is paid under (shown beside the location). Absent where it is not needed. */
+  company?: EmployeeCompany;
   status: AttendanceStatus | null; // null only for future days
   statusLabel: string;
   firstIn: string | null;          // HH:mm IST
@@ -66,6 +69,7 @@ export interface TimesheetEmployee {
   employeeName: string;
   siteId: string | null;
   siteName: string | null;
+  company: EmployeeCompany;
   days: Record<string, AttendanceDayDTO>;
   totals: {
     presentDays: number;

@@ -255,6 +255,7 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
     designation: profile.designation,
     location: profile.location,
     siteId: profile.location,
+    company: profile.company === 'wellbeing' ? 'wellbeing' : 'colormyles',
     payrollStatus: 'LIVE',
     isProvisional: true,
     rulesVersion: R.version,

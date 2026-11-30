@@ -4,6 +4,8 @@ export const EMPLOYEE_STATUSES: readonly EmployeeStatus[] = ['active', 'inactive
 /** The legal entity an employee is on the payroll of. Not set = ColorMyles (the original company). */
 export type EmployeeCompany = 'colormyles' | 'wellbeing';
 export const EMPLOYEE_COMPANIES: readonly EmployeeCompany[] = ['colormyles', 'wellbeing'];
+/** The company an employee is paid under: not set = ColorMyles. */
+export const companyOf = (p: { company?: EmployeeCompany }): EmployeeCompany => (p.company === 'wellbeing' ? 'wellbeing' : 'colormyles');
 
 /**
  * A salary change that takes effect from a month. `values` are the stored salary fields (inputs + derived).

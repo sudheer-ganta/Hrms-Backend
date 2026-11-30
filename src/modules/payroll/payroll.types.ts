@@ -31,6 +31,8 @@ export interface EmployeePayrollSummary {
   designation?: string;
   location?: string; // canonical siteId
   siteId?: string;
+  /** The company the employee is paid under: it decides the name and address printed on the payslip. */
+  company?: 'colormyles' | 'wellbeing';
 
   // Lifecycle
   payrollStatus: 'LIVE' | 'CLOSED';

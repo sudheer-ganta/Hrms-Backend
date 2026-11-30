@@ -155,7 +155,8 @@ describe('policy propagation (real Express + MongoDB)', { skip: SKIP }, () => {
         assert.equal(cal[k], sheet[k], `portal calendar ${k} == timesheet for ${code} ${date}`);
       }
       const listed = (await dayOf(code, date)).data[0];
-      if (listed) assert.deepEqual(listed, sheet, `stored-day row == timesheet cell for ${code} ${date}`);
+      // The list row also says which company the person is in (the sheet carries it once per employee, not per day).
+      if (listed) { const { company: _company, ...verdict } = listed; assert.deepEqual(verdict, sheet, `stored-day row == timesheet cell for ${code} ${date}`); }
       return sheet;
     };
 
