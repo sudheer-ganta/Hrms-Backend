@@ -15,6 +15,10 @@ export interface AttendanceDayDTO {
   firstIn: string | null;          // HH:mm IST
   lastOut: string | null;
   workMinutes: number;
+  /** Total minutes out between punches (prayer, lunch...). Shown only: it does not change status or pay. */
+  breakMinutes: number;
+  /** Each break: when they went out and when they came back. Absent when there were none. */
+  breaks?: { outAt: string; inAt: string; minutes: number }[];
   overtimeMinutes: number;
   isLate: boolean;
   lateMinutes: number;
@@ -79,6 +83,8 @@ export interface TimesheetEmployee {
     offDays: number;
     missedPunchDays: number;
     workMinutes: number;
+    /** Sum of the days' break minutes in the range. */
+    breakMinutes: number;
     overtimeMinutes: number;
     lateDays: number;
   };

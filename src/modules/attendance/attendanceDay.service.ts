@@ -26,6 +26,20 @@ export interface DayKey {
 const keyOf = (k: DayKey) => `${k.employeeCode}|${k.businessDate}`;
 const hasTime = (t?: string | null) => !!t && t !== '--:--';
 
+/**
+ * Time out between punches. Read in order the punches are in, out, in, out...: each "out" followed by an "in" is a
+ * break (prayer, lunch). A last punch with nothing after it is the day's end, not a break.
+ */
+export function breaksFromPunches(punches: { punchDateTime: Date }[]): { outAt: string; inAt: string; minutes: number }[] {
+  const out: { outAt: string; inAt: string; minutes: number }[] = [];
+  for (let i = 1; i + 1 < punches.length; i += 2) {
+    const a = punches[i].punchDateTime; const b = punches[i + 1].punchDateTime;
+    const minutes = Math.round((b.getTime() - a.getTime()) / 60_000);
+    if (minutes > 0) out.push({ outAt: istTimeFromInstant(a), inAt: istTimeFromInstant(b), minutes });
+  }
+  return out;
+}
+
 /** Keeps the first punch of each burst: a punch within `gapMs` of the last KEPT punch is dropped. Input must be time-ordered. */
 export function dropRepeatPunches<T extends { punchDateTime: Date }>(punches: T[], gapMs: number): T[] {
   const out: T[] = [];
@@ -94,6 +108,7 @@ class AttendanceDayService {
       origins.add(a.kind === 'LEAVE' ? 'LEAVE' : a.kind === 'WORK_FROM_HOME' ? 'WFH' : a.kind === 'ON_DUTY' ? 'ON_DUTY' : 'REGULARIZATION');
     });
 
+    const breaks = breaksFromPunches(kept as any[]);
     const sitePunch: any = punches.find((p: any) => p.siteId) || punches[0];
     const siteId = (sitePunch?.siteId || (vendor ? siteService.siteIdForSource(vendor.sourceId) : null) || (sitePunch ? siteService.siteIdForSource(sitePunch.sourceId) : null)) as string | null;
 
@@ -103,6 +118,8 @@ class AttendanceDayService {
       lastOut,
       workMinutes,
       punchCount: punches.length,
+      breaks,
+      breakMinutes: breaks.reduce((a, b) => a + b.minutes, 0),
       vendorStatus: vendor ? String(vendor.status) : null,
       vendorLateMinutes: vendor ? parseWorkTimeToMinutes(vendor.lateIn) : null,
       siteId,
@@ -218,6 +235,8 @@ class AttendanceDayService {
       firstIn: r.firstIn,
       lastOut: r.lastOut,
       workMinutes: r.workMinutes,
+      breakMinutes: Number(doc?.breakMinutes) || 0,
+      ...(doc?.breaks?.length ? { breaks: doc.breaks.map((b: any) => ({ outAt: b.outAt, inAt: b.inAt, minutes: b.minutes })) } : {}),
       overtimeMinutes: r.overtimeMinutes,
       isLate: r.isLate,
       lateMinutes: r.lateMinutes,
@@ -442,7 +461,7 @@ class AttendanceDayService {
     return roster.map((p) => {
       const t: TimesheetEmployee = {
         employeeCode: p.empCode, employeeName: p.name, siteId: p.location || null, siteName: p.location ? siteNames.get(p.location) || p.location : null, company: companyOf(p), days: {},
-        totals: { presentDays: 0, halfDays: 0, leaveDays: 0, absentDays: 0, offDays: 0, missedPunchDays: 0, workMinutes: 0, overtimeMinutes: 0, lateDays: 0 },
+        totals: { presentDays: 0, halfDays: 0, leaveDays: 0, absentDays: 0, offDays: 0, missedPunchDays: 0, workMinutes: 0, breakMinutes: 0, overtimeMinutes: 0, lateDays: 0 },
       };
       for (const r of resolved.get(p.empCode) || []) {
         const dto = this.toDto(p.empCode, p.name, r.businessDate, r, docs.get(`${p.empCode}|${r.businessDate}`), siteNames);
@@ -455,6 +474,7 @@ class AttendanceDayService {
         if (dto.status === 'MISSED_PUNCH') t.totals.missedPunchDays++;
         if (dto.isLate && dto.status) t.totals.lateDays++;
         t.totals.workMinutes += dto.workMinutes;
+        t.totals.breakMinutes += dto.breakMinutes;
         t.totals.overtimeMinutes += dto.overtimeMinutes;
       }
       return t;

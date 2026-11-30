@@ -17,6 +17,9 @@ export interface IAttendanceDay {
   lastOut: string | null;
   workMinutes: number;
   punchCount: number;
+  /** Time out of the office between punches (prayer, lunch...): out, back in, minutes. Information only: pay and status ignore it. */
+  breaks?: { outAt: string; inAt: string; minutes: number }[];
+  breakMinutes?: number;
   vendorStatus: string | null;
   vendorLateMinutes: number | null;
   siteId: string | null;
@@ -40,6 +43,8 @@ const AttendanceDaySchema = new Schema<AttendanceDayDocument>(
     lastOut: { type: String, default: null },
     workMinutes: { type: Number, default: 0 },
     punchCount: { type: Number, default: 0 },
+    breaks: { type: [{ _id: false, outAt: String, inAt: String, minutes: Number }], default: undefined },
+    breakMinutes: { type: Number, default: 0 },
     vendorStatus: { type: String, default: null },
     vendorLateMinutes: { type: Number, default: null },
     siteId: { type: String, default: null, lowercase: true },
