@@ -47,6 +47,8 @@ export const diffDocs = (before: any, after: any): AuditChange[] => {
 
 const labelOf = (doc: any): string | undefined => {
   if (!doc) return undefined;
+  // A day-level record (attendance correction) is named by the person and the day.
+  if (typeof doc.employeeCode === 'string' && typeof doc.businessDate === 'string') return `${doc.employeeCode} · ${doc.businessDate}${doc.kind ? ` · ${String(doc.kind).replace(/_/g, ' ').toLowerCase()}` : ''}`;
   return [doc.name, doc.empCode, doc.email, doc.month, doc.title].find((v) => typeof v === 'string' && v) as string | undefined;
 };
 

@@ -69,6 +69,38 @@ export class AttendanceController {
     res.json({ success: true, data: { month, employeeCode: code, days: out } });
   });
 
+  /**
+   * GET /attendance/adjustments: every manual change to a day's attendance (absent -> on duty, work from home, leave,
+   * fixed punch), newest first: who made it, for whom, which day, the reason, and whether it was undone later.
+   */
+  public listAdjustments = handle(async (req: AuthRequest, res: Response) => {
+    const { page, limit } = pagination(req.query.page, req.query.limit);
+    const code = parseEmp(req.query.employeeCode);
+    const status = optionalEnum(req.query.status, ['ACTIVE', 'REVOKED'] as const, 'status');
+    const kind = optionalEnum(req.query.kind, ['WORK_FROM_HOME', 'MISSED_PUNCH', 'LEAVE', 'ON_DUTY'] as const, 'kind');
+    const q: Record<string, unknown> = {};
+    if (code) q.employeeCode = code;
+    if (status) q.status = status;
+    if (kind) q.kind = kind;
+    const [rows, total, profiles] = await Promise.all([
+      AttendanceAdjustmentModel.find(q).sort({ approvedAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      AttendanceAdjustmentModel.countDocuments(q),
+      employeeMasterService.getAllProfiles(),
+    ]);
+    const nameOf = new Map(profiles.map((p) => [p.empCode, p.name]));
+    res.json({
+      success: true,
+      data: (rows as any[]).map((a) => ({
+        id: String(a._id), employeeCode: a.employeeCode, employeeName: nameOf.get(a.employeeCode) ?? null, businessDate: a.businessDate,
+        kind: a.kind, status: a.status, reason: a.reason ?? null, paid: a.paid !== false, fraction: a.fraction ?? 1, leaveType: a.leaveType ?? null,
+        inTime: a.inTime ?? null, outTime: a.outTime ?? null,
+        approvedBy: a.approvedBy, approvedAt: a.approvedAt,
+        revokedBy: a.revokedBy ?? null, revokedAt: a.revokedAt ?? null, revokeReason: a.revokeReason ?? null,
+      })),
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
+    });
+  });
+
   /** GET /attendance/timesheet (admin): one row per employee. */
   public getTimesheet = handle(async (req: AuthRequest, res: Response) => {
     const { from, to } = dateRange(req.query.fromDate, req.query.toDate, 62);

@@ -61,3 +61,30 @@ describe('activity log: who did what, from login to logout (real app + MongoDB)'
     assert.equal((await h.call('GET', '/audit/sessions', {})).status, 401);
   });
 });
+
+describe('manual attendance changes are listed, with who made them', { skip: SKIP }, () => {
+  let h: Harness;
+  before(async () => { h = await startHarness(); });
+  after(async () => { await h?.stop(); });
+
+  test('an absent day marked On Duty shows in the list with the person, the day, the reason and who did it', async () => {
+    const adj = await h.call('POST', '/attendance/adjust', { token: h.tokens.founder, body: { employeeCode: 'E001', businessDate: '2026-10-06', kind: 'ON_DUTY', reason: 'Client visit' } });
+    assert.equal(adj.status, 200, JSON.stringify(adj.body));
+    const list = await h.call('GET', '/attendance/adjustments', { token: h.tokens.founder });
+    assert.equal(list.status, 200);
+    const row = list.body.data.find((r: any) => r.employeeCode === 'E001' && r.businessDate === '2026-10-06');
+    assert.ok(row);
+    assert.equal(row.kind, 'ON_DUTY');
+    assert.equal(row.reason, 'Client visit');
+    assert.equal(row.status, 'ACTIVE');
+    assert.equal(row.employeeName, 'Asha One');
+    assert.ok(row.approvedBy);
+    // The Activity Log names the record by person and day, not "undefined".
+    const log = (await h.call('GET', '/audit?entity=attendance_adjustments', { token: h.tokens.superAdmin })).body.data;
+    assert.match(log.rows[0].entityLabel, /E001 · 2026-10-06/);
+  });
+
+  test('employees cannot read the list', async () => {
+    assert.equal((await h.call('GET', '/attendance/adjustments', { token: h.tokens.employee1 })).status, 403);
+  });
+});
