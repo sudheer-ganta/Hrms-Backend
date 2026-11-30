@@ -3,6 +3,7 @@ import { authService } from './auth.service.js';
 import { AuthRequest } from '../../middleware/auth.middleware.js';
 import { handle } from '../../utils/apiError.js';
 import { requireNonEmptyString, requireObject } from '../../utils/validate.js';
+import { auditService } from '../audit/audit.service.js';
 
 export class AuthController {
   /** POST /api/auth/login */
@@ -10,7 +11,16 @@ export class AuthController {
     const body = requireObject(req.body);
     const identifier = requireNonEmptyString(body.identifier ?? body.email, 'identifier', 254);
     const password = requireNonEmptyString(body.password, 'password', 128);
-    const result = await authService.login(identifier, password);
+    let result;
+    try {
+      result = await authService.login(identifier, password);
+    } catch (err) {
+      // Never store the password; the identifier shows who someone tried to be.
+      await auditService.record({ action: 'LOGIN_FAILED', summary: `Failed sign-in for "${identifier.slice(0, 80)}"` });
+      throw err;
+    }
+    const u = result.user;
+    await auditService.record({ action: 'LOGIN', actor: { id: u.id, email: u.email, name: u.name, role: u.role, empCode: u.empCode }, summary: 'Signed in' });
     res.json({ success: true, data: result });
   });
 
@@ -22,6 +32,7 @@ export class AuthController {
   /** POST /api/auth/logout: revokes all sessions of the caller. */
   public logout = handle(async (req: AuthRequest, res: Response) => {
     await authService.revokeSessions(req.user!.id);
+    await auditService.record({ action: 'LOGOUT', summary: 'Signed out' });
     res.json({ success: true, data: { loggedOut: true } });
   });
 

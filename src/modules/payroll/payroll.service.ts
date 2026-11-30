@@ -151,13 +151,15 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
   // PF wages follow the ceiling in force on each day of the month (15,000, then 25,000 from 17 Sep 2026): pfRule.ts.
   // The PF rates and ceilings are the policy's (Settings → PF), so a change in the law is an edit, not a deploy.
   const pfRules = pfPolicy(policy);
+  // Wellbeing's statement carries no PF, ESI or professional tax: net pay equals the earned gross.
+  const noStatutory = currentProfile.company === 'wellbeing';
   // PT and net pay work on the earned gross rounded to the rupee. The statement's PF wage is that ROUNDED earned gross
   // less the earned HRA, OT and weekly-off / holiday pay, rounded again (October 2026 statement: Arithoti 26,381 -
   // 6,518.45 = 19,863, where rounding 19,862.45 directly gives 19,862 and PF one rupee short).
   const earnedGross = Math.round(earnedFixed + otEarnings + offDayWorkEarnings);
   const earnedHra = monthDays > 0 ? (hra / monthDays) * payableDays : 0;
   const earnedForPf = Math.max(0, Math.round(earnedGross - earnedHra - otEarnings - offDayWorkEarnings));
-  const pfCalc = pfWagesForMonth(month, monthDays, hasSalary ? earnedForPf : 0, pfRules.ceilings);
+  const pfCalc = pfWagesForMonth(month, monthDays, hasSalary && !noStatutory ? earnedForPf : 0, pfRules.ceilings);
   const pfWages = pfCalc.wages;
   const pf = Math.round(pfWages * pctToRate(pfRules.employeeRatePct));
   const erPf = pf; // the employer pays the same share as the employee
@@ -166,12 +168,12 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
   // Admin charge and EDLI are a % of the PF wages, worked out from the rounded PF (pf / PF rate = the wages).
   const erPfAdmin = Math.round((pf * pfRules.adminRatePct) / pfRules.employeeRatePct);
   const erEdli = Math.round((pf * pfRules.edliRatePct) / pfRules.employeeRatePct);
-  const esiEligible = hasSalary && nonHraFixed <= R.esiWageCeiling;
+  const esiEligible = hasSalary && !noStatutory && nonHraFixed <= R.esiWageCeiling;
   const esiWages = esiEligible ? r2(earnedNonHra) : 0;
   const esi = esiEligible ? Math.ceil(r2(esiWages * R.esiEmployeeRate)) : 0; // rounded UP, as the statement does
   const erEsic = esiEligible ? Math.round(esiWages * R.esiEmployerRate) : 0;
   // PT is worked out on the earned gross including OT and weekly-off / holiday pay.
-  const pt = hasSalary && earnedGross >= R.ptGrossThreshold ? R.ptMonthly : 0;
+  const pt = hasSalary && !noStatutory && earnedGross >= R.ptGrossThreshold ? R.ptMonthly : 0;
   const ptInDeductions = R.ptDeductedFromNet ? pt : 0;
 
   // ---- pay items HR types each month (OT Calculator) ----

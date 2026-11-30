@@ -29,7 +29,7 @@ export interface Harness {
   base: string;
   tokens: { superAdmin: string; founder: string; employee1: string; employee2: string };
   stop: () => Promise<void>;
-  call: (method: string, path: string, opts?: { token?: string; body?: unknown }) => Promise<{ status: number; body: any }>;
+  call: (method: string, path: string, opts?: { token?: string; body?: unknown; headers?: Record<string, string> }) => Promise<{ status: number; body: any }>;
   models: any;
   services: any;
 }
@@ -54,6 +54,7 @@ export async function startHarness(): Promise<Harness> {
   const { PayrollRunModel, PayrollSnapshotModel } = await import('../modules/payroll/payrollRun.model.js');
   const { etimeofficeClient } = await import('../modules/etimeoffice/etimeoffice.client.js');
   const { syncService } = await import('../modules/sync/sync.service.js');
+  const { AuditLogModel } = await import('../modules/audit/auditLog.model.js');
 
   await Promise.all([UserModel.init(), EmployeeModel.init(), AttendanceModel.init(), AttendanceDayModel.init(), InOutModel.init(), RequestModel.init(), AttendanceAdjustmentModel.init(), PayrollRunModel.init(), PayrollSnapshotModel.init()]);
   await policyService.init();
@@ -78,7 +79,7 @@ export async function startHarness(): Promise<Harness> {
   const call: Harness['call'] = async (method, path, opts = {}) => {
     const res = await fetch(base + path, {
       method,
-      headers: { 'Content-Type': 'application/json', ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}) },
+      headers: { 'Content-Type': 'application/json', ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}), ...(opts.headers ?? {}) },
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
     });
     let body: any = null;
@@ -96,7 +97,7 @@ export async function startHarness(): Promise<Harness> {
 
   return {
     base, tokens, call,
-    models: { UserModel, EmployeeModel, AttendanceModel, AttendanceDayModel, InOutModel, RequestModel, AttendanceAdjustmentModel, PayrollRunModel, PayrollSnapshotModel },
+    models: { AuditLogModel, UserModel, EmployeeModel, AttendanceModel, AttendanceDayModel, InOutModel, RequestModel, AttendanceAdjustmentModel, PayrollRunModel, PayrollSnapshotModel },
     services: { etimeofficeClient, syncService, policyService, authService },
     stop: async () => {
       await new Promise<void>((r) => server.close(() => r()));

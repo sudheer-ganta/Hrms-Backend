@@ -4,7 +4,9 @@ import { syncService } from './sync.service.js';
 import { policyService } from '../settings/policy.service.js';
 import { ENV } from '../../config/env.js';
 import { isDbConnected } from '../../config/db.js';
-import { addDays, istToday } from '../../utils/istTime.js';
+import { addDays, daysInMonth, istToday } from '../../utils/istTime.js';
+import { AttendanceModel } from '../attendance/attendance.model.js';
+import { getAllSources } from '../../config/env.js';
 import { revisionService } from '../realtime/revision.service.js';
 import { isDue, nextDue, describeWindows, SyncWindow } from './syncSchedule.js';
 
@@ -49,6 +51,43 @@ export function backfillRanges(today: string): { fromDate: string; toDate: strin
   return ranges;
 }
 
+/** Consecutive dates (YYYY-MM-DD, ascending, one month) folded into from/to ranges. */
+export function gapRanges(dates: string[]): { fromDate: string; toDate: string }[] {
+  const out: { fromDate: string; toDate: string }[] = [];
+  for (const d of dates) {
+    const last = out[out.length - 1];
+    if (last && addDays(last.toDate, 1) === d) last.toDate = d;
+    else out.push({ fromDate: d, toDate: d });
+  }
+  return out;
+}
+
+/**
+ * The days that still need fetching: days of the backfill months (see backfillRanges) before yesterday on which at
+ * least one machine has no punches stored. Days we already hold are shown from our own database and never fetched
+ * again. A day with nothing at the machine (Sunday, holiday) is asked for once; `checked` remembers it so it is not
+ * asked again. Yesterday and today are always refreshed by the regular cycle, so they are not listed here.
+ */
+export async function missingDayRanges(today: string, checked: Set<string>): Promise<{ fromDate: string; toDate: string }[]> {
+  const siteIds = getAllSources().map((x) => x.siteId.toLowerCase());
+  const lastDay = addDays(today, -2);
+  const ranges: { fromDate: string; toDate: string }[] = [];
+  for (const window of backfillRanges(today)) {
+    const month = window.fromDate.slice(0, 7);
+    const upTo = window.toDate < lastDay ? window.toDate : lastDay;
+    const days = daysInMonth(month).filter((d) => d >= window.fromDate && d <= upTo && !checked.has(d));
+    if (!days.length) continue;
+    const rows: { _id: { d: string; s: string } }[] = await AttendanceModel.aggregate([
+      { $match: { entryDate: { $gte: days[0], $lte: days[days.length - 1] } } },
+      { $group: { _id: { d: '$entryDate', s: { $ifNull: ['$siteId', '$sourceId'] } } } },
+    ]);
+    const have = new Set(rows.map((r) => `${r._id.d}|${String(r._id.s).toLowerCase()}`));
+    const missing = days.filter((d) => siteIds.some((site) => !have.has(`${d}|${site}`)));
+    ranges.push(...gapRanges(missing));
+  }
+  return ranges;
+}
+
 export class SyncScheduler {
   private timer: NodeJS.Timeout | null = null;
   private active = false;
@@ -59,6 +98,8 @@ export class SyncScheduler {
   private errorCount = 0;
   private lastRunResult: any = null;
   private lastBackfillAt = 0;
+  /** Days already asked for once with nothing missing afterwards (off days): not asked again until restart. */
+  private checkedDays = new Set<string>();
   private holdsLease = false;
   private readonly instanceId = randomUUID();
 
@@ -213,13 +254,16 @@ export class SyncScheduler {
       // Fill any gap from earlier in the month (first cycle after start, then every few hours).
       let backfill: any;
       if (Date.now() - this.lastBackfillAt >= BACKFILL_EVERY_MS) {
-        const ranges = backfillRanges(today);
+        const ranges = await missingDayRanges(today, this.checkedDays);
         const results = [];
         for (const range of ranges) {
           const bOpts = { ...range, triggeredBy: 'SCHEDULED' as const };
           results.push(...(await syncService.syncAll('RAW', bOpts)), ...(await syncService.syncAll('INOUT', bOpts)));
         }
-        if (results.every((r) => r.success)) this.lastBackfillAt = Date.now();
+        if (results.every((r) => r.success)) {
+          this.lastBackfillAt = Date.now();
+          for (const range of ranges) for (let d = range.fromDate; d <= range.toDate; d = addDays(d, 1)) this.checkedDays.add(d);
+        }
         backfill = {
           ranges,
           fetched: results.reduce((a, r) => a + r.fetched, 0),
@@ -240,7 +284,8 @@ export class SyncScheduler {
         ...(backfill ? { backfill } : {}),
       };
       const totalChanged = (this.lastRunResult.raw?.inserted || 0) + (this.lastRunResult.inOut?.upserted || 0);
-      if (totalChanged > 0 || ok) {
+      // Tell open screens to reload only when the sync really stored something new or different; a quiet cycle changes nothing.
+      if (totalChanged > 0) {
         revisionService.bump('sync');
       }
       return this.lastRunResult;

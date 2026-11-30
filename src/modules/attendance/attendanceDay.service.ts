@@ -1,3 +1,4 @@
+import { revisionService } from '../realtime/revision.service.js';
 import { AttendanceModel } from './attendance.model.js';
 import { InOutModel } from './inOut.model.js';
 import { AttendanceDayModel } from './attendanceDay.model.js';
@@ -383,7 +384,24 @@ class AttendanceDayService {
   }
 
   /** Timesheet: ONE row per active employee, one resolved verdict for EVERY date of the range. */
+  private timesheetCache = new Map<string, { revision: number; expiresAt: number; value: TimesheetEmployee[] }>();
+
+  /**
+   * One row per employee for the range. The same answer is reused for everyone until the data revision moves (a write,
+   * or a sync that stored something) or a minute passes, so reopening the sheet or a second person opening it is instant.
+   */
   public async timesheet(filter: { fromDate: string; toDate: string; siteId?: string; search?: string }): Promise<TimesheetEmployee[]> {
+    const key = `${filter.fromDate}|${filter.toDate}|${filter.siteId ?? ''}|${filter.search ?? ''}`;
+    const revision = revisionService.getRevision().revision;
+    const hit = this.timesheetCache.get(key);
+    if (hit && hit.revision === revision && hit.expiresAt > Date.now()) return hit.value;
+    const value = await this.buildTimesheet(filter);
+    if (this.timesheetCache.size >= 30) this.timesheetCache.delete(this.timesheetCache.keys().next().value as string);
+    this.timesheetCache.set(key, { revision, expiresAt: Date.now() + 60_000, value });
+    return value;
+  }
+
+  private async buildTimesheet(filter: { fromDate: string; toDate: string; siteId?: string; search?: string }): Promise<TimesheetEmployee[]> {
     requireDb();
     const policy = policyService.getSettings();
     const today = istToday();

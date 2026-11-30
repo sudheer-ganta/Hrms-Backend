@@ -3,6 +3,8 @@ import { authService } from '../modules/auth/auth.service.js';
 import { IUser, UserRole } from '../modules/auth/auth.types.js';
 import { ApiError, handle, sendError } from '../utils/apiError.js';
 import { normalizeEmpCode } from '../utils/empCode.js';
+import { otpService } from '../modules/auth/otp.service.js';
+import { setAuditActor } from '../modules/audit/auditContext.js';
 
 export interface AuthRequest extends Request {
   /** The CURRENT user loaded from the database for this request. */
@@ -22,6 +24,7 @@ const makeRequireAuth = (allowPendingPasswordChange: boolean) =>
     // A user still on an admin-set password may only reach /me, /logout and /change-password.
     if (user.mustChangePassword && !allowPendingPasswordChange) throw ApiError.passwordChangeRequired();
     req.user = user;
+    setAuditActor({ id: user.id, email: user.email, name: user.name, role: user.role, empCode: user.empCode });
     next();
   });
 
@@ -38,6 +41,20 @@ export const requireRole = (roles: UserRole[]) => {
     next();
   };
 };
+
+/**
+ * Second step for create / edit / delete (when OTP_ENFORCED): the caller must send a fresh emailed code in `X-Otp-Code`.
+ * Without it the answer is 428 OTP_REQUIRED, and the app asks the person for a code (POST /auth/otp/send) and retries.
+ * Put it AFTER the access check so only an authorised user ever triggers a code.
+ */
+export const requireOtp = handle(async (req: AuthRequest, _res: Response, next: NextFunction) => {
+  if (!otpService.enforced) return next();
+  const code = String(req.headers['x-otp-code'] ?? '').trim();
+  if (!req.user) throw ApiError.unauthenticated();
+  if (!code) throw new ApiError('OTP_REQUIRED', 'Confirm this change with the code sent to your email.');
+  await otpService.verifyAndConsume(req.user.id, code);
+  next();
+});
 
 /**
  * EMPLOYEE_SELF: employees may only touch their own data. Any empCode supplied

@@ -15,6 +15,7 @@ const EmployeeProfileSchema = new Schema<EmployeeProfileDocument>(
     designation: { type: String, trim: true },
     department: { type: String, trim: true },
     location: { type: String, trim: true, lowercase: true }, // canonical siteId
+    company: { type: String, enum: ['colormyles', 'wellbeing'], index: true }, // absent = ColorMyles
     operationsCategory: { type: String, trim: true },
     doj: { type: String },
     lastWorkingDay: { type: String },

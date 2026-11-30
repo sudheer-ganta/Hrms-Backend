@@ -179,17 +179,20 @@ export class SyncService {
       const writable = docs.filter((d) => !closed.has(monthOf(d.date)));
       const skippedClosed = docs.length - writable.length;
 
+      let changed = 0; // rows that are new or really different: an identical row from the vendor changes nothing
       if (writable.length) {
-        await InOutModel.bulkWrite(
-          writable.map((doc) => ({ updateOne: { filter: { recordKey: doc.recordKey }, update: { $set: doc }, upsert: true } })),
+        // syncedAt is set once, when the row is first stored: rewriting it every cycle made every row look "changed".
+        const bulk = await InOutModel.bulkWrite(
+          writable.map(({ syncedAt, ...doc }) => ({ updateOne: { filter: { recordKey: doc.recordKey }, update: { $set: doc, $setOnInsert: { syncedAt } }, upsert: true } })),
           { ordered: false }
         );
+        changed = (bulk.upsertedCount || 0) + (bulk.modifiedCount || 0);
         await employeeMasterService.ensureProfiles(writable.map((d) => ({ empCode: d.employeeCode, name: d.employeeName, siteId: siteService.siteIdForSource(source.id) })));
         await identityService.ensureMappings(source.id, writable.map((d) => ({ vendorCode: d.vendorEmployeeCode, employeeCode: d.employeeCode })));
         await attendanceDayService.recomputeMany(writable.map((d) => ({ employeeCode: d.employeeCode, businessDate: d.date })));
       }
       const notes = [skippedClosed ? `${skippedClosed} day record(s) skipped: payroll month closed` : '', parseErrors ? `${parseErrors} unparseable record(s)` : ''].filter(Boolean);
-      return { fetched: rows.length, inserted: writable.length, skipped: skippedClosed, partial: notes.length > 0, note: notes.join('; ') || undefined };
+      return { fetched: rows.length, inserted: changed, skipped: skippedClosed, partial: notes.length > 0, note: notes.join('; ') || undefined };
     });
   }
 

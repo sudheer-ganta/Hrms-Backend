@@ -8,6 +8,7 @@ import payrollRouter from '../modules/payroll/payroll.routes.js';
 import requestsRouter from '../modules/requests/requests.routes.js';
 import authRouter from '../modules/auth/auth.routes.js';
 import realtimeRouter from '../modules/realtime/realtime.routes.js';
+import auditRouter from '../modules/audit/audit.routes.js';
 import { isDbConnected } from '../config/db.js';
 
 const router = Router();
@@ -26,5 +27,6 @@ router.use('/employees', employeeRouter);
 router.use('/payroll', payrollRouter);
 router.use('/requests', requestsRouter);
 router.use('/realtime', realtimeRouter);
+router.use('/audit', auditRouter);
 
 export default router;

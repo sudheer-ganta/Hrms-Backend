@@ -5,7 +5,7 @@ import { isOffDay, isPresentLike, isLop } from './attendanceStatus.js';
 import { resolveDay } from './attendanceResolver.js';
 import { IAttendanceRecord, AttendanceQueryFilters, AttendancePaginationResult } from './attendance.types.js';
 import { employeeMasterService } from '../employees/employeeMaster.service.js';
-import { EmployeeProfile } from '../employees/employeeMaster.types.js';
+import { EmployeeProfile, EmployeeCompany } from '../employees/employeeMaster.types.js';
 import { outsideEmployment } from '../employees/employment.js';
 import { policyService } from '../settings/policy.service.js';
 import { siteService } from '../sites/site.service.js';
@@ -50,6 +50,8 @@ export interface DashboardStatsResult {
   todayPunches: number;
   totalRecords: number;
   lastSyncAt: Date | null;
+  /** People on the roster of this view (location), per company, whichever company is being shown. */
+  companyCounts: { colormyles: number; wellbeing: number };
   locationBreakdown: Array<{
     siteId: string; sourceId: string; sourceName: string; totalWorkforce: number; presentCount: number; halfDayCount: number; absentCount: number;
     leaveCount: number; offCount: number; attendanceRate: number | null; totalPunches: number; todayPunches: number;
@@ -76,8 +78,13 @@ const rate = (num: number, den: number) => (den > 0 ? Math.round((num / den) * 1
  * Who the dashboard counts on `date`: active employees (at the chosen site) who were employed that day.
  * Someone who joins on the 15th is not "absent" on the 10th, and someone who left on the 20th is not "absent" on the 25th.
  */
-export const dashboardRoster = (profiles: EmployeeProfile[], date: string, siteId?: string): EmployeeProfile[] =>
-  profiles.filter((p) => p.status === 'active' && (!siteId || p.location === siteId) && !outsideEmployment(p, date));
+export const dashboardRoster = (profiles: EmployeeProfile[], date: string, siteId?: string, company?: EmployeeCompany): EmployeeProfile[] =>
+  profiles.filter((p) => p.status === 'active' && (!siteId || p.location === siteId) && (!company || companyOf(p) === company) && !outsideEmployment(p, date));
+
+/** The company an employee is paid under: not set = ColorMyles. */
+export const companyOf = (p: Pick<EmployeeProfile, 'company'>): EmployeeCompany => (p.company === 'wellbeing' ? 'wellbeing' : 'colormyles');
+/** A query value → a company filter; anything else (or 'all') = no filter. */
+export const parseCompany = (v: unknown): EmployeeCompany | undefined => (v === 'colormyles' || v === 'wellbeing' ? v : undefined);
 
 /** Which employees a dashboard card lists: the card's own counting rule, so the list always matches the number. */
 export const DASHBOARD_LIST_CATEGORIES = ['all', 'present', 'absent', 'flags'] as const;
@@ -106,7 +113,7 @@ export class AttendanceService {
    * The employees behind one dashboard card on `date`: same roster, same resolver verdicts and same
    * counting rules as getDashboardStats, so a card's number and its list never disagree.
    */
-  public async getDashboardEmployees(dateParam: string | undefined, sourceIdParam: string | undefined, category: DashboardListCategory): Promise<{ selectedDate: string; category: DashboardListCategory; rows: DashboardEmployeeRow[] }> {
+  public async getDashboardEmployees(dateParam: string | undefined, sourceIdParam: string | undefined, category: DashboardListCategory, company?: EmployeeCompany): Promise<{ selectedDate: string; category: DashboardListCategory; rows: DashboardEmployeeRow[] }> {
     requireDb();
     const today = istToday();
     const date = dateParam && isValidBusinessDate(dateParam) ? dateParam : today;
@@ -115,9 +122,10 @@ export class AttendanceService {
 
     const [profiles, sites] = await Promise.all([employeeMasterService.getAllProfiles(), siteService.getSites()]);
     const siteNames = new Map(sites.map((s) => [s.siteId, s.displayName]));
-    const roster = dashboardRoster(profiles, date, siteFilter);
-    const resolved = await attendanceDayService.resolveMonth(roster.map((p) => p.empCode), date.slice(0, 7), policy, today);
-    const dayIndex = Number(date.slice(8, 10)) - 1;
+    const roster = dashboardRoster(profiles, date, siteFilter, company);
+    // Only the chosen day is needed: resolving the whole month for ~300 people was most of the wait.
+    const { resolved } = await attendanceDayService.resolveRange(roster.map((p) => p.empCode), date, date, policy, today);
+    const dayIndex = 0;
 
     const rows: DashboardEmployeeRow[] = [];
     for (const p of roster) {
@@ -173,7 +181,22 @@ export class AttendanceService {
    * Dashboard numbers for one business date. Every figure comes from the attendance resolver
    * applied to the active-employee roster; nothing is estimated or defaulted.
    */
-  public async getDashboardStats(dateParam?: string, sourceIdParam?: string): Promise<DashboardStatsResult> {
+  public async getDashboardStats(dateParam?: string, sourceIdParam?: string, company?: EmployeeCompany): Promise<DashboardStatsResult> {
+    // Same answer for everyone until something changes (the data revision moves on every write and every sync that
+    // stores something) or a minute passes, so ten people opening Today cost one calculation, not ten.
+    const key = `${dateParam ?? ''}|${sourceIdParam ?? ''}|${company ?? ''}`;
+    const revision = revisionService.getRevision().revision;
+    const hit = this.statsCache.get(key);
+    if (hit && hit.revision === revision && hit.expiresAt > Date.now()) return hit.value;
+    const value = await this.computeDashboardStats(dateParam, sourceIdParam, company);
+    if (this.statsCache.size >= 40) this.statsCache.delete(this.statsCache.keys().next().value as string);
+    this.statsCache.set(key, { revision, expiresAt: Date.now() + 60_000, value });
+    return value;
+  }
+
+  private statsCache = new Map<string, { revision: number; expiresAt: number; value: DashboardStatsResult }>();
+
+  private async computeDashboardStats(dateParam?: string, sourceIdParam?: string, company?: EmployeeCompany): Promise<DashboardStatsResult> {
     requireDb();
     const today = istToday();
     const date = dateParam && isValidBusinessDate(dateParam) ? dateParam : today;
@@ -184,12 +207,10 @@ export class AttendanceService {
     const siteOfEmployee = new Map(profiles.map((p) => [p.empCode, p.location || '']));
 
     // Resolve every employee in scope ONCE. For "all locations" that single pass also answers each location.
-    const scopeRoster = dashboardRoster(profiles, date, siteFilter);
-    const month = date.slice(0, 7);
-    const resolved = await attendanceDayService.resolveMonth(scopeRoster.map((p) => p.empCode), month, policy, today);
-    const dayIndex = date.slice(8, 10);
+    const scopeRoster = dashboardRoster(profiles, date, siteFilter, company);
+    const { resolved } = await attendanceDayService.resolveRange(scopeRoster.map((p) => p.empCode), date, date, policy, today);
     const todayResolved = new Map<string, ReturnType<typeof resolveDay>>();
-    for (const [code, days] of resolved) todayResolved.set(code, days[Number(dayIndex) - 1]);
+    for (const [code, days] of resolved) todayResolved.set(code, days[0]);
 
     const tally = (codes: Iterable<string>) => {
       const t = { total: 0, present: 0, half: 0, absent: 0, leave: 0, off: 0, late: 0 };
@@ -211,7 +232,8 @@ export class AttendanceService {
     // ---- the day's punches (every location), newest first; every widget below is a slice of this ----
     const punchQ = { entryDate: date }; // always every location: a location's widgets are slices of it
     const sourceBySite = new Map(getAllSources().map((s) => [s.siteId, s]));
-    const [dayPunches, totalRecords, lastLog, lastSiteLogs] = await Promise.all([
+    const companyCodes = company ? new Set(profiles.filter((p) => companyOf(p) === company).map((p) => p.empCode)) : null;
+    const [allDayPunches, totalRecords, lastLog, lastSiteLogs] = await Promise.all([
       AttendanceModel.find(punchQ).sort({ punchDateTime: -1 }).lean() as unknown as Promise<IAttendanceRecord[]>,
       siteFilter
         ? cachedTotal(`site:${siteFilter}`, () => AttendanceModel.countDocuments({ $or: [{ siteId: siteFilter }, { sourceId: siteFilter }] }))
@@ -222,6 +244,8 @@ export class AttendanceService {
     const siteTotals = await Promise.all(
       sites.map((site) => cachedTotal(`site:${site.siteId}`, () => AttendanceModel.countDocuments({ $or: [{ siteId: site.siteId }, { sourceId: site.siteId }] })))
     );
+    // For one company, every punch widget counts only that company's people.
+    const dayPunches = companyCodes ? allDayPunches.filter((p: any) => companyCodes.has(String(p.employeeCode))) : allDayPunches;
     const punchesOfSite = (siteId: string) => dayPunches.filter((p: any) => p.siteId === siteId || p.sourceId === siteId);
 
     const hourlyOf = (punches: IAttendanceRecord[]) => {
@@ -239,6 +263,11 @@ export class AttendanceService {
       const overall = tally(roster.map((p) => p.empCode));
       const expected = overall.total - overall.off - overall.leave;
       const punches = view ? punchesOfSite(view) : dayPunches;
+      const everyone = dashboardRoster(profiles, date, view ?? siteFilter);
+      const companyCounts = {
+        colormyles: everyone.filter((p) => companyOf(p) === 'colormyles').length,
+        wellbeing: everyone.filter((p) => companyOf(p) === 'wellbeing').length,
+      };
 
       const locationBreakdown = sites.map((site, i) => {
         const codes = roster.filter((p) => siteOfEmployee.get(p.empCode) === site.siteId).map((p) => p.empCode);
@@ -275,6 +304,7 @@ export class AttendanceService {
         todayPunches: punches.length,
         totalRecords: view ? (siteTotals[sites.findIndex((s) => s.siteId === view)] ?? 0) : totalRecords,
         lastSyncAt: (viewLog?.completedAt || viewLog?.startedAt || null) as Date | null,
+        companyCounts,
         locationBreakdown,
         hourlyDistribution: hourlyOf(punches),
         recentPunches: punches.slice(0, 10),

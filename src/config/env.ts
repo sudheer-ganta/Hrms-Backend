@@ -51,6 +51,10 @@ export const ENV = {
   SEED_SUPERADMIN_PASSWORD: process.env.SEED_SUPERADMIN_PASSWORD || '',
   SEED_SUPERADMIN_NAME: process.env.SEED_SUPERADMIN_NAME || 'Super Admin',
 
+  // Two-step confirmation (emailed one-time code) for every create / edit / delete by HR, Founder and Super Admin.
+  // Opt-in: switch on only once SMTP_* is configured, otherwise nobody could receive a code.
+  OTP_ENFORCED: bool(process.env.OTP_ENFORCED, false),
+
   // Comma-separated browser origins allowed to call the API cross-origin.
   // The Vercel deployment proxies /api (same-origin), so production can leave this empty.
   CORS_ORIGINS: (process.env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
@@ -103,6 +107,9 @@ export const assertEnv = (): void => {
       'JWT_SECRET must be set to a random string of at least 32 characters. Generate one with:\n' +
         '  node -e "console.log(require(\'crypto\').randomBytes(48).toString(\'hex\'))"'
     );
+  }
+  if (ENV.OTP_ENFORCED && !(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS)) {
+    throw new Error('OTP_ENFORCED=true needs SMTP_HOST, SMTP_USER and SMTP_PASS so confirmation codes can be emailed.');
   }
   if (ENV.IS_PRODUCTION) {
     // The localhost default is for development only; production must never silently start against it.

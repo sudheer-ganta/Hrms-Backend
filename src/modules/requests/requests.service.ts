@@ -10,6 +10,7 @@ import { employeeMasterService } from '../employees/employeeMaster.service.js';
 import { payrollRunService } from '../payroll/payrollRun.service.js';
 import { AttendanceAdjustmentModel } from '../attendance/attendanceAdjustment.model.js';
 import { attendanceDayService } from '../attendance/attendanceDay.service.js';
+import { notifyNewRequest, notifyDecision } from './requestNotifier.js';
 import { ApiError } from '../../utils/apiError.js';
 import { requireDb } from '../../config/db.js';
 import { normalizeEmpCode } from '../../utils/empCode.js';
@@ -124,6 +125,7 @@ export class RequestsService {
       createdAt: new Date().toISOString(),
     };
     await RequestModel.create(doc);
+    notifyNewRequest(doc);
     return doc;
   }
 
@@ -152,7 +154,9 @@ export class RequestsService {
     ).lean();
     if (!claimed) throw ApiError.conflict('This request was already processed by another administrator.');
 
-    return this.apply(toRequest(claimed), dates, reviewer);
+    const done = await this.apply(toRequest(claimed), dates, reviewer);
+    notifyDecision(done);
+    return done;
   }
 
   /** Re-attempts the apply step for an APPROVED request. Idempotent. */
@@ -210,7 +214,9 @@ export class RequestsService {
       const cur = await this.mustGet(id);
       throw ApiError.conflict(`Only a PENDING request can be rejected (current status: ${cur.status}). To undo an approved request, use revoke.`);
     }
-    return toRequest(res);
+    const rejected = toRequest(res);
+    notifyDecision(rejected);
+    return rejected;
   }
 
   /** The employee (or an admin) withdraws a request that has not been decided. */
@@ -246,7 +252,9 @@ export class RequestsService {
       { new: true }
     ).lean();
     if (!res) throw ApiError.conflict('Request changed while it was being revoked.');
-    return toRequest(res);
+    const revoked = toRequest(res);
+    notifyDecision(revoked);
+    return revoked;
   }
 
   // ---------------------------------------------------------------- balance

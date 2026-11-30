@@ -1,6 +1,10 @@
 export type EmployeeStatus = 'active' | 'inactive' | 'resigned';
 export const EMPLOYEE_STATUSES: readonly EmployeeStatus[] = ['active', 'inactive', 'resigned'];
 
+/** The legal entity an employee is on the payroll of. Not set = ColorMyles (the original company). */
+export type EmployeeCompany = 'colormyles' | 'wellbeing';
+export const EMPLOYEE_COMPANIES: readonly EmployeeCompany[] = ['colormyles', 'wellbeing'];
+
 /**
  * A salary change that takes effect from a month. `values` are the stored salary fields (inputs + derived).
  * The revision in force for a month is the one with the latest `effectiveFrom` <= that month.
@@ -25,6 +29,8 @@ export interface EmployeeProfile {
   department?: string;
   designation?: string;
   location?: string; // canonical siteId
+  /** Company the employee is paid under. Absent = ColorMyles. */
+  company?: EmployeeCompany;
   operationsCategory?: string;
   gender?: 'Male' | 'Female' | 'Other';
   bloodGroup?: string;
@@ -74,7 +80,7 @@ export interface EmployeeProfile {
 /** Fields a client may send. Anything else is rejected, never written. */
 export const PERSONAL_FIELDS = ['name', 'email', 'phone', 'dob', 'gender', 'bloodGroup', 'emergencyContact'] as const;
 export const EMPLOYMENT_FIELDS = [
-  'doj', 'lastWorkingDay', 'department', 'designation', 'location', 'operationsCategory', 'managerEmpCode', 'managerName',
+  'doj', 'lastWorkingDay', 'department', 'designation', 'location', 'company', 'operationsCategory', 'managerEmpCode', 'managerName',
   'shiftName', 'status', 'otEligible', 'otMultiplier', 'notes',
 ] as const;
 export const SALARY_FIELDS = [

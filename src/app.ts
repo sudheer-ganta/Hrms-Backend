@@ -1,3 +1,4 @@
+import './modules/audit/auditPlugin.js'; // must run before any model is compiled
 import express, { Express, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import path from 'path';
@@ -8,6 +9,8 @@ import { requestLogger } from './middleware/requestLogger.js';
 import { errorHandler, apiNotFound } from './middleware/errorHandler.js';
 import { revisionService } from './modules/realtime/revision.service.js';
 import { ENV } from './config/env.js';
+import { runWithAuditContext, AuditContext } from './modules/audit/auditContext.js';
+import { auditService } from './modules/audit/audit.service.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -39,12 +42,24 @@ export const createApp = (): Express => {
         return cb(null, false);
       },
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Otp-Code'],
     })
   );
   app.use(express.json({ limit: '300kb' }));
   app.use(express.urlencoded({ extended: false, limit: '100kb' }));
   app.use(requestLogger);
+
+  // Audit context: who is acting is filled in by the auth middleware; the model hooks read it to write the audit trail.
+  app.use((req, res, next) => {
+    const ctx: AuditContext = { method: req.method.toUpperCase(), path: (req.originalUrl || req.url || '').split('?')[0], ip: String(req.ip ?? ''), rowsWritten: 0 };
+    res.on('finish', () => {
+      // A signed-in person's successful write that changed no audited record (send payslip, close month, ...) still shows up.
+      if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(ctx.method) || res.statusCode < 200 || res.statusCode >= 300) return;
+      if (!ctx.actor || ctx.rowsWritten > 0 || /\/(preview|salary-preview|auth\/(login|logout|otp)|realtime)/.test(ctx.path)) return;
+      void runWithAuditContext(ctx, () => auditService.record({ action: 'ACTION', summary: `${ctx.method} ${ctx.path.replace(/^\/api/, '')}` }));
+    });
+    runWithAuditContext(ctx, next);
+  });
 
   // Automatically bump real-time data revision for any successful database mutation
   app.use((req, res, next) => {

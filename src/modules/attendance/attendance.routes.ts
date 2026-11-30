@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { attendanceController as AttendanceController } from './attendance.controller.js';
-import { access } from '../../middleware/auth.middleware.js';
+import { access, requireOtp } from '../../middleware/auth.middleware.js';
 
 const router = Router();
 
@@ -16,9 +16,9 @@ router.get('/timesheet', ...access.HR_OR_ABOVE, AttendanceController.getTimeshee
 router.get('/stats', ...access.HR_OR_ABOVE, AttendanceController.getDashboardStats);
 router.get('/stats/employees', ...access.HR_OR_ABOVE, AttendanceController.getDashboardEmployees);
 router.post('/recompute', ...access.HR_OR_ABOVE, AttendanceController.recompute);
-router.post('/adjust', ...access.HR_OR_ABOVE, AttendanceController.adjustDay);
-router.post('/adjust/revoke', ...access.HR_OR_ABOVE, AttendanceController.revokeAdjustment);
-router.post('/adjust/:id/revoke', ...access.HR_OR_ABOVE, AttendanceController.revokeAdjustment);
+router.post('/adjust', ...access.HR_OR_ABOVE, requireOtp, AttendanceController.adjustDay);
+router.post('/adjust/revoke', ...access.HR_OR_ABOVE, requireOtp, AttendanceController.revokeAdjustment);
+router.post('/adjust/:id/revoke', ...access.HR_OR_ABOVE, requireOtp, AttendanceController.revokeAdjustment);
 
 export default router;
 

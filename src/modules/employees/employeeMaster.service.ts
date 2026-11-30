@@ -1,6 +1,6 @@
 import { EmployeeModel } from './employeeMaster.model.js';
 import {
-  EmployeeProfile, EMPLOYEE_STATUSES, PERSONAL_FIELDS, EMPLOYMENT_FIELDS, SALARY_FIELDS, BANK_FIELDS, SALARY_EFFECTIVE_FIELD,
+  EmployeeProfile, EMPLOYEE_STATUSES, EMPLOYEE_COMPANIES, PERSONAL_FIELDS, EMPLOYMENT_FIELDS, SALARY_FIELDS, BANK_FIELDS, SALARY_EFFECTIVE_FIELD,
 } from './employeeMaster.types.js';
 import { computeSalaryBreakdown, SalaryBreakdown } from './salary.js';
 import { siteService } from '../sites/site.service.js';
@@ -14,6 +14,7 @@ import { istMonth, istToday } from '../../utils/istTime.js';
 import { policyService, pfSalaryTerms } from '../settings/policy.service.js';
 import { FROM_THE_BEGINNING, SALARY_STORED_FIELDS, SalaryValues, isRevisionMonth, latestValues, pickSalary, salaryAsOf, withRevision } from './salaryRevisions.js';
 
+const PROFILES_TTL_MS = 30_000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const TEXT_MAX: Record<string, number> = {
   name: 120, email: 254, phone: 20, bloodGroup: 5, emergencyContact: 40, department: 80, designation: 80,
@@ -84,6 +85,12 @@ export async function validateProfileInput(input: unknown): Promise<Record<strin
       else out[k] = v;
       continue;
     }
+    if (k === 'company') {
+      if (v === '' || v === null) out[k] = undefined;
+      else if (!(EMPLOYEE_COMPANIES as readonly string[]).includes(String(v))) fail('company', 'Must be colormyles or wellbeing');
+      else out[k] = v;
+      continue;
+    }
     if (k === 'gender') {
       if (v !== '' && !['Male', 'Female', 'Other'].includes(String(v))) fail('gender', 'Invalid gender');
       else out[k] = v === '' ? undefined : v;
@@ -132,6 +139,7 @@ export async function validateProfileInput(input: unknown): Promise<Record<strin
 
 class EmployeeMasterService {
   private inactiveCache: { codes: Set<string>; expiresAt: number } | null = null;
+  private profilesCache: { rows: EmployeeProfile[]; expiresAt: number } | null = null;
 
   /** Profile or null. Read-only: NEVER creates anything. */
   public async findProfile(empCode: string): Promise<EmployeeProfile | null> {
@@ -152,15 +160,28 @@ class EmployeeMasterService {
    */
   public async getDayRules(codes: string[] | 'ALL'): Promise<Map<string, { shiftName?: string; otEligible: boolean }>> {
     requireDb();
-    const q: any = codes === 'ALL' ? {} : { empCode: { $in: codes.map(normalizeEmpCode) } };
-    const docs = (await EmployeeModel.find(q, { empCode: 1, shiftName: 1, otEligible: 1 }).lean()) as any[];
-    return new Map(docs.map((d) => [d.empCode as string, { shiftName: d.shiftName ? String(d.shiftName) : undefined, otEligible: d.otEligible !== false }]));
+    // Served from the shared in-memory list (see getAllProfiles): a month view used to read every employee a second time here.
+    const profiles = await this.getAllProfiles();
+    const wanted = codes === 'ALL' ? null : new Set(codes.map(normalizeEmpCode));
+    return new Map(
+      profiles
+        .filter((p) => !wanted || wanted.has(p.empCode))
+        .map((p) => [p.empCode, { shiftName: p.shiftName ? String(p.shiftName) : undefined, otEligible: p.otEligible !== false }])
+    );
   }
 
+  /**
+   * Everyone, from a short in-memory copy: nearly every screen asks for the full list, and re-reading ~400 documents
+   * from the database each time was the biggest part of a dashboard load. Any edit through this service empties the copy
+   * at once; the short life only bounds a change made some other way (another server, a script).
+   */
   public async getAllProfiles(): Promise<EmployeeProfile[]> {
     requireDb();
+    if (this.profilesCache && this.profilesCache.expiresAt > Date.now()) return this.profilesCache.rows;
     const docs = await EmployeeModel.find({}).sort({ empCode: 1 }).lean();
-    return docs.map(toProfile);
+    const rows = docs.map(toProfile);
+    this.profilesCache = { rows, expiresAt: Date.now() + PROFILES_TTL_MS };
+    return rows;
   }
 
   /** Codes of employees no longer active (excluded from rosters/dashboards). */
@@ -175,6 +196,7 @@ class EmployeeMasterService {
 
   public invalidateCaches(): void {
     this.inactiveCache = null;
+    this.profilesCache = null;
   }
 
   /** Pure salary preview for the edit form: same formula as save, nothing persisted. */

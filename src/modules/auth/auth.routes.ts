@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { authController } from './auth.controller.js';
-import { access } from '../../middleware/auth.middleware.js';
+import { access, requireOtp } from '../../middleware/auth.middleware.js';
 import { createRateLimiter } from '../../utils/rateLimit.js';
+import { otpService } from './otp.service.js';
+import { handle } from '../../utils/apiError.js';
 import { normalizeEmpCode } from '../../utils/empCode.js';
 
 const router = Router();
@@ -30,11 +32,17 @@ router.get('/me', ...access.ACCOUNT_SELF, authController.getMe);
 router.post('/logout', ...access.ACCOUNT_SELF, authController.logout);
 router.post('/change-password', ...access.ACCOUNT_SELF, authController.changePassword);
 
+// Two-step confirmation: email a one-time code to the signed-in user (HR / Founder / Super Admin only).
+const otpPerUser = createRateLimiter({ windowMs: 10 * 60_000, max: 10, key: (req) => `otp|${(req as any).user?.id ?? req.ip}`, message: 'Too many confirmation codes requested. Try again later.' });
+router.post('/otp/send', ...access.HR_OR_ABOVE, otpPerUser, handle(async (req: any, res: any) => {
+  res.json({ success: true, data: await otpService.send(req.user) });
+}));
+
 // SUPER_ADMIN_ONLY: user management
-router.post('/users', ...access.SUPER_ADMIN_ONLY, authController.createUser);
+router.post('/users', ...access.SUPER_ADMIN_ONLY, requireOtp, authController.createUser);
 router.get('/users', ...access.SUPER_ADMIN_ONLY, authController.getAllUsers);
-router.delete('/users/:id', ...access.SUPER_ADMIN_ONLY, authController.deleteUser);
-router.post('/users/:id/toggle-status', ...access.SUPER_ADMIN_ONLY, authController.toggleStatus);
-router.post('/users/:id/reset-password', ...access.SUPER_ADMIN_ONLY, authController.resetPassword);
+router.delete('/users/:id', ...access.SUPER_ADMIN_ONLY, requireOtp, authController.deleteUser);
+router.post('/users/:id/toggle-status', ...access.SUPER_ADMIN_ONLY, requireOtp, authController.toggleStatus);
+router.post('/users/:id/reset-password', ...access.SUPER_ADMIN_ONLY, requireOtp, authController.resetPassword);
 
 export default router;

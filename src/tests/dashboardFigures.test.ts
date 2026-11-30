@@ -29,6 +29,16 @@ describe('dashboard roster', () => {
     assert.ok(!codes('2026-10-21').includes('GONE'));
     assert.deepEqual(codes('2026-10-21', 'budigere'), ['BUDIGERE']);
   });
+
+  test('the company filter keeps only that company; no company set counts as ColorMyles', () => {
+    const mixed = [emp('CM1'), emp('CM2', { company: 'colormyles' }), emp('WB1', { company: 'wellbeing', location: 'budigere' })];
+    const of = (company?: 'colormyles' | 'wellbeing', site?: string) => dashboardRoster(mixed, '2026-10-21', site, company).map((p) => p.empCode);
+    assert.deepEqual(of(), ['CM1', 'CM2', 'WB1']);
+    assert.deepEqual(of('colormyles'), ['CM1', 'CM2']);
+    assert.deepEqual(of('wellbeing'), ['WB1']);
+    assert.deepEqual(of('wellbeing', 'budigere'), ['WB1']);
+    assert.deepEqual(of('colormyles', 'budigere'), []);
+  });
 });
 
 describe('attendance summary', () => {

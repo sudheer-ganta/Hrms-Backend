@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { EmployeePayrollSummary, PayslipLine } from './payroll.types.js';
+import { paidDaysBreakup } from './paidDaysBreakup.js';
 
 const esc = (v: unknown): string =>
   String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -64,6 +65,8 @@ class EmailService {
         `<td style="${cell}">${esc(d?.label ?? '')}</td><td style="${cell};text-align:right">${d ? esc(d.amount) : ''}</td></tr>`;
     }).join('');
     const box = 'border:1px solid #000;padding:4px 6px;font-weight:bold';
+    const bk = paidDaysBreakup(s);
+    const days = (label: string, v: number) => `<tr><td style="${cell}">${esc(label)}</td><td style="${cell};text-align:right">${esc(v)}</td></tr>`;
     const info = (label: string, value: unknown) => `<tr><td style="padding:1px 0;width:55%">${esc(label)}</td><td style="width:14px">:</td><td style="font-weight:bold">${esc(value === undefined || value === '' ? '—' : value)}</td></tr>`;
     return `<!DOCTYPE html><html><head><meta charset="utf-8"></head>
 <body style="font-family:Arial,sans-serif;background:#f8fafc;margin:0;padding:24px;color:#000">
@@ -74,7 +77,14 @@ class EmailService {
   <table style="width:100%;border-collapse:collapse;margin-bottom:12px">
     ${info('Employee Id', s.empCode)}${info('Name', s.name)}${info('Date Of Joining', dotDate(s.doj))}${info('UAN number', s.uanNumber)}
     ${info('ESI IP Number', s.esiNumber || '0')}${info('Designation', s.designation)}${info('Total Days', s.monthDays)}
-    ${info('Days of Worked', s.payableDays)}${info('Days Absent', s.lopDays)}
+    ${info('Days Paid (incl. Sundays & holidays)', bk.paidDays)}${info('Days Absent / Unpaid', bk.unpaidDays)}
+  </table>
+  <table style="width:100%;border-collapse:collapse;margin-bottom:12px;font-size:12px">
+    <tr style="font-weight:bold"><td style="${box}" colspan="2">How the ${esc(bk.paidDays)} paid days are made up</td></tr>
+    ${days('Days worked', bk.workedDays)}${days('Sundays / weekly offs (paid)', bk.weeklyOffDays)}${days('Paid holidays', bk.holidayDays)}${days('Paid leave', bk.paidLeaveDays)}
+    <tr style="font-weight:bold"><td style="${cell}">Total days paid</td><td style="${cell};text-align:right">${esc(bk.paidDays)}</td></tr>
+    ${bk.offDayWork.length ? `<tr style="font-weight:bold"><td style="${box}" colspan="2">Extra pay for working on Sunday / holiday</td></tr>` +
+      bk.offDayWork.map((r) => `<tr><td style="${cell}">${esc(r.label)}: ${esc(r.days)} day(s)</td><td style="${cell};text-align:right">${esc(money(r.amount))}</td></tr>`).join('') : ''}
   </table>
   <table style="width:100%;border-collapse:collapse">
     <tr style="font-weight:bold"><td style="${box}">Earnings</td><td style="${box};text-align:right">Fixed Wages</td><td style="${box};text-align:right">Amount</td><td style="${box}">Deductions</td><td style="${box};text-align:right">Amount</td></tr>
@@ -85,6 +95,19 @@ class EmailService {
   <p style="margin:14px 0 2px"><strong>Amount in Words:</strong></p><div>${esc(s.netPayableWords)}</div>
   <p style="text-align:center;font-weight:bold;font-size:12px;margin-top:36px">Computer Generated, Signature Not Required</p>
 </div></body></html>`;
+  }
+
+  /** True when SMTP is configured; otherwise mails are only logged (simulation mode). */
+  public get isLive(): boolean { return this.transporter !== null; }
+
+  /** Generic mail. In simulation mode nothing is sent and false is returned. */
+  public async sendMail(to: string, subject: string, html: string): Promise<boolean> {
+    if (!this.transporter) {
+      console.log(`[EmailService] (simulation) would send "${subject}" to ${to}`);
+      return false;
+    }
+    await this.transporter.sendMail({ from: process.env.SMTP_FROM || '"ColorMyles HRMS" <payroll@colormyles.com>', to, subject, html });
+    return true;
   }
 
   public async sendPayslipEmail(
