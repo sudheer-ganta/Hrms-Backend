@@ -96,3 +96,16 @@ Fix, in order of preference:
 
 Where time goes: each request logs `[HTTP] METHOD path status - Nms` in the Render logs. A slow `/api/health`
 points at the host; a slow business endpoint points at the database.
+
+## 7. Emailed sign-in code (two-step login)
+
+Off by default. When `LOGIN_OTP_ENFORCED=true`, the password alone no longer signs anyone in: a 6-digit code is emailed to
+the account's email, valid 5 minutes, one use, dead after 5 wrong tries, a new one can be asked for every 30 seconds (max 5).
+The server refuses to start with it on unless `SMTP_HOST`, `SMTP_USER` and `SMTP_PASS` are set.
+
+Turn it on safely:
+1. Set the `SMTP_*` variables on Render and check a payslip email or an OTP mail actually arrives.
+2. Make sure every account's email is a real inbox that person can open (Logins page).
+3. Set `LOGIN_OTP_ENFORCED=true` and redeploy. If anything is wrong, remove the variable and redeploy: sign-in goes back to
+   password only.
+Without SMTP the code can never be delivered (in production the sign-in answers "Email is not configured"), so do not turn it on first.

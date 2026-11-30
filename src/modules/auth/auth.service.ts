@@ -76,7 +76,8 @@ export class AuthService {
     return toDto(user);
   }
 
-  public async login(identifier: string, password: string): Promise<AuthResponse> {
+  /** Password check only: the person, if the identifier and password are right and the account is active. */
+  public async authenticate(identifier: string, password: string): Promise<UserDocument> {
     requireDb();
     const id = String(identifier || '').trim();
     const invalid = () => ApiError.unauthenticated('Invalid email, employee ID or password.');
@@ -93,8 +94,24 @@ export class AuthService {
     const ok = await bcrypt.compare(password, hash).catch(() => false);
     if (!user || !ok) throw invalid();
     if (user.status !== 'active') throw ApiError.forbidden('This account has been deactivated. Please contact the Super Admin.');
+    return user;
+  }
 
+  /** The session (token + user) for someone who has passed every sign-in step. */
+  public sessionFor(user: UserDocument): AuthResponse {
     return { token: this.generateToken(user), user: toDto(user) };
+  }
+
+  /** The person behind a user id, only if the account is still active. */
+  public async activeUserById(id: string): Promise<UserDocument> {
+    requireDb();
+    const user = await UserModel.findById(id);
+    if (!user || user.status !== 'active') throw ApiError.unauthenticated('This sign-in is no longer valid. Please sign in again.');
+    return user;
+  }
+
+  public async login(identifier: string, password: string): Promise<AuthResponse> {
+    return this.sessionFor(await this.authenticate(identifier, password));
   }
 
   public async createUser(input: CreateUserInput): Promise<IUser> {

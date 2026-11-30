@@ -14,9 +14,8 @@ export interface AuthRequest extends Request {
 const makeRequireAuth = (allowPendingPasswordChange: boolean) =>
   handle(async (req: AuthRequest, _res: Response, next: NextFunction) => {
     const header = req.headers.authorization;
-    const token = (header && header.startsWith('Bearer '))
-      ? header.slice(7).trim()
-      : (typeof req.query.token === 'string' ? req.query.token.trim() : null);
+    // The login token is accepted ONLY in the Authorization header, never in the web address (logs and history keep those).
+    const token = header && header.startsWith('Bearer ') ? header.slice(7).trim() : null;
 
     if (!token) throw ApiError.unauthenticated('Missing or invalid token.');
     const user = await authService.authenticateToken(token);

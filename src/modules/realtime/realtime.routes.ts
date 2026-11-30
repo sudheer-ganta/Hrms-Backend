@@ -1,6 +1,9 @@
 import { Router, Request, Response } from 'express';
 import { revisionService, DataRevision } from './revision.service.js';
 import { access } from '../../middleware/auth.middleware.js';
+import { streamTicketService } from './streamTicket.service.js';
+import { authService } from '../auth/auth.service.js';
+import { ApiError, handle } from '../../utils/apiError.js';
 
 const router = Router();
 
@@ -9,8 +12,20 @@ router.get('/version', (_req: Request, res: Response) => {
   res.json({ success: true, data: revisionService.getRevision() });
 });
 
-// Server-Sent Events stream for real-time invalidation across users & devices
-router.get('/stream', ...access.AUTHENTICATED, (req: Request, res: Response) => {
+// A short-lived, single-use ticket for the stream (EventSource cannot send an Authorization header).
+router.post('/ticket', ...access.AUTHENTICATED, handle(async (req: any, res: Response) => {
+  res.json({ success: true, data: await streamTicketService.issue(req.user.id) });
+}));
+
+// Server-Sent Events stream for real-time invalidation across users & devices. Opened with a ticket, never the login token.
+router.get('/stream', handle(async (req: Request, res: Response, next: any) => {
+  const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
+  const userId = ticket ? await streamTicketService.redeem(ticket) : null;
+  if (!userId) throw ApiError.unauthenticated('Missing, used or expired stream ticket.');
+  const user = await authService.activeUserById(userId);
+  if (user.mustChangePassword) throw ApiError.passwordChangeRequired();
+  next();
+}), (req: Request, res: Response) => {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache, no-transform',

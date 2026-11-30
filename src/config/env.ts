@@ -54,6 +54,8 @@ export const ENV = {
   // Two-step confirmation (emailed one-time code) for every create / edit / delete by HR, Founder and Super Admin.
   // Opt-in: switch on only once SMTP_* is configured, otherwise nobody could receive a code.
   OTP_ENFORCED: bool(process.env.OTP_ENFORCED, false),
+  // Opt-in too: sign-in needs a code emailed after the password. Off until SMTP_* is configured.
+  LOGIN_OTP_ENFORCED: bool(process.env.LOGIN_OTP_ENFORCED, false),
 
   // Comma-separated browser origins allowed to call the API cross-origin.
   // The Vercel deployment proxies /api (same-origin), so production can leave this empty.
@@ -110,6 +112,9 @@ export const assertEnv = (): void => {
   }
   if (ENV.OTP_ENFORCED && !(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS)) {
     throw new Error('OTP_ENFORCED=true needs SMTP_HOST, SMTP_USER and SMTP_PASS so confirmation codes can be emailed.');
+  }
+  if (ENV.LOGIN_OTP_ENFORCED && !(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS)) {
+    throw new Error('LOGIN_OTP_ENFORCED=true needs SMTP_HOST, SMTP_USER and SMTP_PASS so sign-in codes can be emailed.');
   }
   if (ENV.IS_PRODUCTION) {
     // The localhost default is for development only; production must never silently start against it.

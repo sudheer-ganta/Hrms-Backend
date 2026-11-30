@@ -25,6 +25,15 @@ export const loginLimiters = [loginPerIp, loginPerAccount];
 
 // PUBLIC
 router.post('/login', loginPerIp, loginPerAccount, authController.login);
+// The emailed code (second step). Limited per client and per sign-in attempt; a challenge also dies after 5 wrong tries.
+const codePerChallenge = createRateLimiter({
+  windowMs: 15 * 60_000,
+  max: 12,
+  key: (req) => `${req.ip}|${String(req.body?.challengeId ?? '').slice(0, 64)}`,
+  message: 'Too many attempts with this code. Sign in again.',
+});
+router.post('/login/verify', loginPerIp, codePerChallenge, authController.verifyLoginCode);
+router.post('/login/resend', loginPerIp, codePerChallenge, authController.resendLoginCode);
 
 // AUTHENTICATED
 // ACCOUNT_SELF: reachable while a first-login password change is still pending.
