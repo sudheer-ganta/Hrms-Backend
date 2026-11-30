@@ -8,6 +8,7 @@ import { handle, ApiError, errorBody } from '../../utils/apiError.js';
 import { SyncSummaryResult, SyncType } from './sync.types.js';
 import { optionalEnum, pagination, requireObject } from '../../utils/validate.js';
 import { requireDb } from '../../config/db.js';
+import { auditService } from '../audit/audit.service.js';
 
 const optionsFrom = (body: any) => {
   const b = body && typeof body === 'object' ? body : {};
@@ -28,6 +29,7 @@ export class SyncController {
     handle(async (req: AuthRequest, res: Response) => {
       const sourceId = String(req.params.sourceId || '');
       const opts = optionsFrom(req.body);
+      await auditService.record({ action: 'ACTION', entity: 'machine_sync', entityLabel: sourceId, summary: `Manual machine update (${type === 'RAW' ? 'every punch' : 'day summary'}) for ${sourceId}${opts.fromDate ? `, ${opts.fromDate} to ${opts.toDate ?? opts.fromDate}` : ''}` });
       const r = type === 'RAW' ? await syncService.syncRaw(sourceId, opts) : await syncService.syncInOut(sourceId, opts);
       if (!r.success) throw ApiError.upstream(r.error || 'Sync failed');
       res.json({ success: true, data: r });
@@ -35,7 +37,9 @@ export class SyncController {
 
   private all = (type: SyncType) =>
     handle(async (req: AuthRequest, res: Response) => {
-      const results = await syncService.syncAll(type, optionsFrom(req.body));
+      const allOpts = optionsFrom(req.body);
+      await auditService.record({ action: 'ACTION', entity: 'machine_sync', entityLabel: 'all locations', summary: `Manual machine update (${type === 'RAW' ? 'every punch' : 'day summary'}) for all locations${allOpts.fromDate ? `, ${allOpts.fromDate} to ${allOpts.toDate ?? allOpts.fromDate}` : ''}` });
+      const results = await syncService.syncAll(type, allOpts);
       if (results.some((r) => !r.success)) return res.status(502).json(failure(results));
       res.json({
         success: true,

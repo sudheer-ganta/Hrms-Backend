@@ -3,7 +3,7 @@ import { auditService } from './audit.service.js';
 import { getAuditContext } from './auditContext.js';
 
 /** Collections that are never audited (the trail itself, and one-time codes). */
-const SKIP_COLLECTIONS = new Set(['audit_logs', 'otp_challenges']);
+const SKIP_COLLECTIONS = new Set(['audit_logs', 'otp_challenges', 'login_challenges', 'stream_tickets', 'scheduler_leases']);
 /** A bulk update/delete touching more rows than this is summarised, not diffed row by row. */
 const MAX_DIFFED_ROWS = 50;
 

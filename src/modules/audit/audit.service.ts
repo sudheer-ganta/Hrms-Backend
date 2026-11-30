@@ -61,7 +61,7 @@ export interface AuditEntryInput {
 }
 
 export interface AuditListQuery {
-  from?: string; to?: string; actor?: string; entity?: string; action?: string; search?: string; page?: number; pageSize?: number;
+  from?: string; to?: string; actor?: string; entity?: string; action?: string; search?: string; session?: string; page?: number; pageSize?: number;
 }
 
 class AuditService {
@@ -72,7 +72,7 @@ class AuditService {
       const actor = input.actor ?? ctx?.actor;
       await AuditLogModel.create({
         at: new Date(),
-        actorId: actor?.id, actorEmail: actor?.email, actorName: actor?.name, actorRole: actor?.role,
+        actorId: actor?.id, actorEmail: actor?.email, actorName: actor?.name, actorRole: actor?.role, sessionId: actor?.sessionId,
         action: input.action, entity: input.entity, entityId: input.entityId, entityLabel: input.entityLabel,
         changes: input.changes ?? [], summary: input.summary,
         method: ctx?.method, path: ctx?.path, ip: ctx?.ip,
@@ -94,6 +94,46 @@ class AuditService {
     await this.record({ action, entity, entityId: doc?._id ? String(doc._id) : undefined, entityLabel: labelOf(doc), changes });
   }
 
+  /**
+   * One row per sign-in (login to logout): who, when they came in, when they left (or "still in / never signed out"),
+   * and how many records they added, changed and deleted in between.
+   */
+  public async sessions(q: { from?: string; to?: string; actor?: string; page?: number; pageSize?: number }) {
+    const match: Record<string, any> = { sessionId: { $nin: [null, ''] } };
+    if (q.from || q.to) {
+      match.at = {};
+      if (q.from) match.at.$gte = new Date(q.from);
+      if (q.to) match.at.$lte = new Date(q.to);
+    }
+    if (q.actor) match.actorId = q.actor;
+    const pageSize = Math.min(100, Math.max(1, q.pageSize ?? 30));
+    const page = Math.max(1, q.page ?? 1);
+    const pipeline: any[] = [
+      { $match: match },
+      { $sort: { at: 1 } },
+      { $group: {
+          _id: '$sessionId',
+          actorId: { $first: '$actorId' }, actorName: { $first: '$actorName' }, actorEmail: { $first: '$actorEmail' }, actorRole: { $first: '$actorRole' },
+          ip: { $first: '$ip' },
+          startedAt: { $min: '$at' }, lastActivityAt: { $max: '$at' },
+          signedOutAt: { $max: { $cond: [{ $eq: ['$action', 'LOGOUT'] }, '$at', null] } },
+          created: { $sum: { $cond: [{ $eq: ['$action', 'CREATE'] }, 1, 0] } },
+          updated: { $sum: { $cond: [{ $eq: ['$action', 'UPDATE'] }, 1, 0] } },
+          deleted: { $sum: { $cond: [{ $eq: ['$action', 'DELETE'] }, 1, 0] } },
+          actions: { $sum: { $cond: [{ $eq: ['$action', 'ACTION'] }, 1, 0] } },
+        } },
+      { $sort: { startedAt: -1 } },
+    ];
+    const [rows, totalArr] = await Promise.all([
+      AuditLogModel.aggregate([...pipeline, { $skip: (page - 1) * pageSize }, { $limit: pageSize }]),
+      AuditLogModel.aggregate([...pipeline, { $count: 'n' }]),
+    ]);
+    return {
+      rows: rows.map(({ _id, ...r }: any) => ({ sessionId: _id, ...r })),
+      total: totalArr[0]?.n ?? 0, page, pageSize,
+    };
+  }
+
   public async list(q: AuditListQuery) {
     const filter: Record<string, any> = {};
     if (q.from || q.to) {
@@ -104,6 +144,7 @@ class AuditService {
     if (q.actor) filter.actorId = q.actor;
     if (q.entity) filter.entity = q.entity;
     if (q.action) filter.action = q.action;
+    if (q.session) filter.sessionId = q.session;
     if (q.search) {
       const rx = new RegExp(q.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
       filter.$or = [{ actorName: rx }, { actorEmail: rx }, { entityLabel: rx }, { entity: rx }, { summary: rx }, { 'changes.field': rx }];

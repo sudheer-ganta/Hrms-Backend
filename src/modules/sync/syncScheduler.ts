@@ -8,6 +8,8 @@ import { addDays, daysInMonth, istToday } from '../../utils/istTime.js';
 import { AttendanceModel } from '../attendance/attendance.model.js';
 import { getAllSources } from '../../config/env.js';
 import { revisionService } from '../realtime/revision.service.js';
+import { isHolidayDate, isWeeklyOffDate } from '../attendance/attendanceResolver.js';
+import type { HRMSPolicySettings } from '../settings/policy.types.js';
 import { isDue, nextDue, describeWindows, SyncWindow } from './syncSchedule.js';
 
 export interface SchedulerStatus {
@@ -31,7 +33,7 @@ export interface SchedulerStatus {
 // several instances never produces concurrent syncs.
 const LeaseModel =
   mongoose.models.SchedulerLease ||
-  mongoose.model('SchedulerLease', new Schema({ _id: String, owner: String, leaseUntil: Date, lastCycleAt: Date }, { collection: 'scheduler_leases' }));
+  mongoose.model('SchedulerLease', new Schema({ _id: String, owner: String, leaseUntil: Date, lastCycleAt: Date, lastBackfillAt: Date }, { collection: 'scheduler_leases' }));
 
 const BACKFILL_EVERY_MS = 6 * 60 * 60_000;
 const BACKFILL_PREVIOUS_MONTH_DAYS = 7;
@@ -68,14 +70,15 @@ export function gapRanges(dates: string[]): { fromDate: string; toDate: string }
  * again. A day with nothing at the machine (Sunday, holiday) is asked for once; `checked` remembers it so it is not
  * asked again. Yesterday and today are always refreshed by the regular cycle, so they are not listed here.
  */
-export async function missingDayRanges(today: string, checked: Set<string>): Promise<{ fromDate: string; toDate: string }[]> {
+export async function missingDayRanges(today: string, checked: Set<string>, policy?: HRMSPolicySettings): Promise<{ fromDate: string; toDate: string }[]> {
   const siteIds = getAllSources().map((x) => x.siteId.toLowerCase());
   const lastDay = addDays(today, -2);
   const ranges: { fromDate: string; toDate: string }[] = [];
   for (const window of backfillRanges(today)) {
     const month = window.fromDate.slice(0, 7);
     const upTo = window.toDate < lastDay ? window.toDate : lastDay;
-    const days = daysInMonth(month).filter((d) => d >= window.fromDate && d <= upTo && !checked.has(d));
+    // Sundays and holidays have no punches by design: they are not gaps (a day someone does work is fetched on the day and the day after).
+    const days = daysInMonth(month).filter((d) => d >= window.fromDate && d <= upTo && !checked.has(d) && !(policy && (isWeeklyOffDate(d, policy) || isHolidayDate(d, policy))));
     if (!days.length) continue;
     const rows: { _id: { d: string; s: string } }[] = await AttendanceModel.aggregate([
       { $match: { entryDate: { $gte: days[0], $lte: days[days.length - 1] } } },
@@ -253,8 +256,14 @@ export class SyncScheduler {
       const inout = await syncService.syncAll('INOUT', opts);
       // Fill any gap from earlier in the month (first cycle after start, then every few hours).
       let backfill: any;
-      if (Date.now() - this.lastBackfillAt >= BACKFILL_EVERY_MS) {
-        const ranges = await missingDayRanges(today, this.checkedDays);
+      // When the last catch-up ran is kept in the database, so a server that sleeps and wakes does not start over each time.
+      let lastBackfill = this.lastBackfillAt;
+      try {
+        const shared = ((await LeaseModel.findById('sync').lean()) as any)?.lastBackfillAt;
+        if (shared) lastBackfill = Math.max(lastBackfill, new Date(shared).getTime());
+      } catch { /* memory copy still applies */ }
+      if (Date.now() - lastBackfill >= BACKFILL_EVERY_MS) {
+        const ranges = await missingDayRanges(today, this.checkedDays, policyService.getSettings());
         const results = [];
         for (const range of ranges) {
           const bOpts = { ...range, triggeredBy: 'SCHEDULED' as const };
@@ -262,6 +271,7 @@ export class SyncScheduler {
         }
         if (results.every((r) => r.success)) {
           this.lastBackfillAt = Date.now();
+          try { await LeaseModel.updateOne({ _id: 'sync' }, { $set: { lastBackfillAt: new Date(this.lastBackfillAt) } }); } catch { /* memory copy still applies */ }
           for (const range of ranges) for (let d = range.fromDate; d <= range.toDate; d = addDays(d, 1)) this.checkedDays.add(d);
         }
         backfill = {

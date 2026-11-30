@@ -13,6 +13,8 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export interface TokenClaims {
   id: string;
   tv: number;
+  /** The sign-in this token belongs to; stamped on every audit row until logout. */
+  sid?: string;
 }
 
 const toDto = (u: UserDocument | any): IUser => ({
@@ -50,8 +52,8 @@ export class AuthService {
     console.warn(`[Auth] Initial SUPER_ADMIN created: ${ENV.SEED_SUPERADMIN_EMAIL}. Remove SEED_SUPERADMIN_* from the environment now.`);
   }
 
-  public generateToken(user: UserDocument): string {
-    const claims: TokenClaims = { id: String(user._id), tv: user.tokenVersion || 0 };
+  public generateToken(user: UserDocument, sid?: string): string {
+    const claims: TokenClaims = { id: String(user._id), tv: user.tokenVersion || 0, ...(sid ? { sid } : {}) };
     return jwt.sign(claims, ENV.JWT_SECRET, { expiresIn: ENV.JWT_EXPIRES_IN, algorithm: 'HS256' } as jwt.SignOptions);
   }
 
@@ -59,7 +61,7 @@ export class AuthService {
     try {
       const decoded = jwt.verify(token, ENV.JWT_SECRET, { algorithms: ['HS256'] }) as any; // pinned: never trust the token's own alg header
       if (!decoded?.id) return null;
-      return { id: String(decoded.id), tv: Number(decoded.tv ?? 0) };
+      return { id: String(decoded.id), tv: Number(decoded.tv ?? 0), sid: typeof decoded.sid === 'string' ? decoded.sid : undefined };
     } catch {
       return null;
     }
@@ -98,8 +100,8 @@ export class AuthService {
   }
 
   /** The session (token + user) for someone who has passed every sign-in step. */
-  public sessionFor(user: UserDocument): AuthResponse {
-    return { token: this.generateToken(user), user: toDto(user) };
+  public sessionFor(user: UserDocument, sid?: string): AuthResponse {
+    return { token: this.generateToken(user, sid), user: toDto(user) };
   }
 
   /** The person behind a user id, only if the account is still active. */

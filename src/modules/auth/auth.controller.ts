@@ -3,6 +3,7 @@ import { authService } from './auth.service.js';
 import { AuthRequest } from '../../middleware/auth.middleware.js';
 import { handle } from '../../utils/apiError.js';
 import { requireNonEmptyString, requireObject } from '../../utils/validate.js';
+import { randomUUID } from 'node:crypto';
 import { auditService } from '../audit/audit.service.js';
 import { loginOtpService } from './loginOtp.service.js';
 
@@ -29,8 +30,9 @@ export class AuthController {
       res.json({ success: true, data: { otpRequired: true, ...challenge } });
       return;
     }
-    const result = authService.sessionFor(user);
-    await auditService.record({ action: 'LOGIN', actor: who, summary: 'Signed in' });
+    const sid = randomUUID();
+    const result = authService.sessionFor(user, sid);
+    await auditService.record({ action: 'LOGIN', actor: { ...who, sessionId: sid }, summary: 'Signed in' });
     res.json({ success: true, data: result });
   });
 
@@ -47,8 +49,9 @@ export class AuthController {
       await auditService.record({ action: 'OTP_FAILED', summary: 'Wrong or expired sign-in code' });
       throw err;
     }
-    const result = authService.sessionFor(user);
-    await auditService.record({ action: 'LOGIN', actor: { id: result.user.id, email: result.user.email, name: result.user.name, role: result.user.role, empCode: result.user.empCode }, summary: 'Signed in with an emailed code' });
+    const sid = randomUUID();
+    const result = authService.sessionFor(user, sid);
+    await auditService.record({ action: 'LOGIN', actor: { id: result.user.id, email: result.user.email, name: result.user.name, role: result.user.role, empCode: result.user.empCode, sessionId: sid }, summary: 'Signed in with an emailed code' });
     res.json({ success: true, data: result });
   });
 

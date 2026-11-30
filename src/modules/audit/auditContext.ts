@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-export interface AuditActor { id: string; email: string; name: string; role: string; empCode?: string }
+export interface AuditActor { id: string; email: string; name: string; role: string; empCode?: string; /** The sign-in this action belongs to (from login to logout). */ sessionId?: string }
 
 /** Per-request context: who is acting and through which request. Filled by the auth middleware once the user is known. */
 export interface AuditContext {

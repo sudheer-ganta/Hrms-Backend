@@ -23,7 +23,7 @@ const makeRequireAuth = (allowPendingPasswordChange: boolean) =>
     // A user still on an admin-set password may only reach /me, /logout and /change-password.
     if (user.mustChangePassword && !allowPendingPasswordChange) throw ApiError.passwordChangeRequired();
     req.user = user;
-    setAuditActor({ id: user.id, email: user.email, name: user.name, role: user.role, empCode: user.empCode });
+    setAuditActor({ id: user.id, email: user.email, name: user.name, role: user.role, empCode: user.empCode, sessionId: authService.verifyToken(token)?.sid });
     next();
   });
 

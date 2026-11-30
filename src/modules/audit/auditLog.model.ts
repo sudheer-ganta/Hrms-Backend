@@ -11,6 +11,8 @@ export interface AuditLogDocument extends Document {
   actorEmail?: string;
   actorName?: string;
   actorRole?: string;
+  /** One sign-in, from login to logout: everything a person did in between carries the same id. */
+  sessionId?: string;
   action: AuditAction;
   /** Collection the change was made in (e.g. employees, users, payroll_adjustments). */
   entity?: string;
@@ -33,6 +35,7 @@ const AuditLogSchema = new Schema<AuditLogDocument>(
     actorEmail: String,
     actorName: String,
     actorRole: String,
+    sessionId: { type: String, index: true },
     action: { type: String, enum: AUDIT_ACTIONS, required: true, index: true },
     entity: { type: String, index: true },
     entityId: String,

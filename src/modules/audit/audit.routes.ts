@@ -12,10 +12,16 @@ const num = (v: unknown): number | undefined => { const n = Number(v); return Nu
 router.get('/', ...access.SUPER_ADMIN_ONLY, handle(async (req: AuthRequest, res: Response) => {
   const q = req.query;
   const data = await auditService.list({
-    from: str(q.from), to: str(q.to), actor: str(q.actor), entity: str(q.entity), action: str(q.action), search: str(q.search),
+    from: str(q.from), to: str(q.to), actor: str(q.actor), entity: str(q.entity), action: str(q.action), search: str(q.search), session: str(q.session),
     page: num(q.page), pageSize: num(q.pageSize),
   });
   res.json({ success: true, data });
+}));
+
+/** One row per sign-in (login to logout) with what the person added, changed and deleted. */
+router.get('/sessions', ...access.SUPER_ADMIN_ONLY, handle(async (req: AuthRequest, res: Response) => {
+  const q = req.query;
+  res.json({ success: true, data: await auditService.sessions({ from: str(q.from), to: str(q.to), actor: str(q.actor), page: num(q.page), pageSize: num(q.pageSize) }) });
 }));
 
 /** Filter dropdowns: the people and record types that appear in the trail. */

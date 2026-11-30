@@ -2,6 +2,7 @@ import { Response } from 'express';
 import { AuthRequest } from '../../middleware/auth.middleware.js';
 import { payrollService } from './payroll.service.js';
 import { emailService } from './email.service.js';
+import { auditService } from '../audit/audit.service.js';
 import { payrollAdjustmentService, validateAdjustments } from './payrollAdjustment.service.js';
 import { handle } from '../../utils/apiError.js';
 import { optionalMonth, requireMonth, requireObject, optionalString } from '../../utils/validate.js';
@@ -62,6 +63,7 @@ export class PayrollController {
       throw ApiError.rule(`Payroll for ${month} is not closed yet. Payslips are emailed only for closed months.`);
     }
     const result = await emailService.sendPayslipEmail(summary, recipient);
+    await auditService.record({ action: 'ACTION', entity: 'payslips', entityLabel: `${summary.name} (${summary.empCode})`, summary: `Payslip for ${month} emailed to ${result.sentTo ?? recipient ?? 'the employee'}` });
     res.json({ success: true, data: { message: result.message, sentTo: result.sentTo, previewHtml: result.previewHtml } });
   });
 }
