@@ -25,7 +25,21 @@ class EmailService {
     const port = Number(process.env.SMTP_PORT) || 587;
     const user = process.env.SMTP_USER;
     const pass = process.env.SMTP_PASS;
-    if (host && user && pass) {
+    const resendKey = process.env.RESEND_API_KEY;
+    if (resendKey) {
+      // HTTPS delivery (port 443): works on hosts that block SMTP ports, such as Render's free plan.
+      this.transporter = {
+        sendMail: async (m: { from: string; to: string; subject: string; html: string }) => {
+          const res = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${resendKey}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ from: m.from, to: [m.to], subject: m.subject, html: m.html }),
+          });
+          if (!res.ok) throw new Error(`Resend ${res.status}: ${(await res.text()).slice(0, 300)}`);
+        },
+      };
+      console.log('[EmailService] Resend (HTTPS) delivery initialized.');
+    } else if (host && user && pass) {
       this.transporter = nodemailer.createTransport({ host, port, secure: port === 465, auth: { user, pass } });
       console.log('[EmailService] SMTP transporter initialized.');
     } else {
@@ -111,7 +125,7 @@ class EmailService {
       console.log(`[EmailService] (simulation) would send "${subject}" to ${to}`);
       return false;
     }
-    await this.transporter.sendMail({ from: process.env.SMTP_FROM || '"ColorMyles HRMS" <payroll@colormyles.com>', to, subject, html });
+    await this.transporter.sendMail({ from: process.env.MAIL_FROM || process.env.SMTP_FROM || '"ColorMyles HRMS" <payroll@colormyles.com>', to, subject, html });
     return true;
   }
 
@@ -126,7 +140,7 @@ class EmailService {
     const htmlContent = this.generatePayslipHtml(summary);
     if (this.transporter) {
       await this.transporter.sendMail({
-        from: process.env.SMTP_FROM || '"ColorMyles HRMS" <payroll@colormyles.com>',
+        from: process.env.MAIL_FROM || process.env.SMTP_FROM || '"ColorMyles HRMS" <payroll@colormyles.com>',
         to: targetEmail,
         subject: `ColorMyles Payslip, ${summary.month}`,
         html: htmlContent,
