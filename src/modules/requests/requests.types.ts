@@ -43,15 +43,14 @@ export interface AttendanceRegularizationRequest {
   revokeReason?: string;
 }
 
-export interface LeaveBalanceEntry {
-  quota: number;
-  used: number;       // APPROVED / APPLIED
-  pending: number;    // PENDING (informational, not deducted)
-  available: number;  // quota - used
-}
-
+/** One paid-leave balance per employee per year (sick / casual / earned are no longer separate). */
 export interface LeaveBalance {
   empCode: string;
   year: number;
-  balances: Record<Exclude<LeaveType, 'UNPAID_LEAVE'>, LeaveBalanceEntry>;
+  quota: number;       // days added for this year (12 each January)
+  carriedOver: number; // unused days brought in from before this year
+  entitled: number;    // quota + carriedOver
+  used: number;        // APPROVED / APPLIED
+  pending: number;     // PENDING (informational, not deducted)
+  available: number;   // entitled - used
 }

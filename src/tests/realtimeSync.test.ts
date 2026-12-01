@@ -29,6 +29,7 @@ describe('Real-time Data Synchronization & Cross-User Consistency', { skip: SKIP
     const vBefore = (await h.call('GET', '/realtime/version')).body.data.revision;
 
     // User A (Employee1) submits a request
+    await h.models.LeaveOpeningModel.updateOne({ empCode: 'E001', year: 2026 }, { $set: { balance: 12, fromDate: '2026-01-01' } }, { upsert: true });
     const testDate = '2026-11-17'; // Tuesday (working day)
     const createRes = await h.call('POST', '/requests', {
       token: h.tokens.employee1,

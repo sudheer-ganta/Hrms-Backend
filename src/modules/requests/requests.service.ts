@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { RequestModel } from './requests.model.js';
+import { LeaveOpeningModel } from './leaveOpening.model.js';
 import {
   AttendanceRegularizationRequest, LeaveBalance, LeaveType, LEAVE_TYPES, REQUEST_TYPES, RequestType,
   ACTIVE_STATUSES, EFFECTIVE_STATUSES, RequestStatus,
@@ -22,6 +23,8 @@ const toRequest = (doc: any): AttendanceRegularizationRequest => {
   return rest as AttendanceRegularizationRequest;
 };
 
+/** The single leave pool starts in this year, from the balances imported out of the leave sheet. */
+const LEAVE_POOL_START_YEAR = 2026;
 const MAX_RANGE_DAYS = 31;
 const MAX_LISTED_REQUESTS = 1000;
 
@@ -103,8 +106,8 @@ export class RequestsService {
       if (days === 0) throw ApiError.rule('The selected dates are all weekly offs or holidays; no leave is needed.');
       if (leaveType !== 'UNPAID_LEAVE') {
         const bal = await this.getLeaveBalance(empCode, Number(date.slice(0, 4)));
-        const left = bal.balances[leaveType as Exclude<LeaveType, 'UNPAID_LEAVE'>].available;
-        if (days > left) throw ApiError.rule(`Insufficient ${leaveType!.replace(/_/g, ' ').toLowerCase()} balance: ${left} day(s) left, ${days} requested.`);
+        const left = bal.available;
+        if (days > left) throw ApiError.rule(`Not enough leave balance: ${left} day(s) left, ${days} requested.`);
       }
     }
 
@@ -143,7 +146,7 @@ export class RequestsService {
 
     if (req.requestType === 'LEAVE' && req.leaveType && req.leaveType !== 'UNPAID_LEAVE') {
       const bal = await this.getLeaveBalance(req.empCode, req.leaveYear ?? Number(req.date.slice(0, 4)));
-      const left = bal.balances[req.leaveType as Exclude<LeaveType, 'UNPAID_LEAVE'>].available;
+      const left = bal.available;
       if ((req.days ?? 0) > left) throw ApiError.rule(`Insufficient balance at approval: ${left} day(s) left, ${req.days} requested.`);
     }
 
@@ -261,34 +264,41 @@ export class RequestsService {
 
   // ---------------------------------------------------------------- balance
 
-  /** Balance per employee + leave type + calendar leave year, in days (0.5 supported). */
+  /**
+   * One paid-leave balance per employee per calendar year, in days (0.5 supported).
+   * - Years with an imported opening balance (2026, from the leave sheet): that balance, minus leave taken on or after its start date.
+   * - Later years: the yearly allowance (12) plus whatever was left unused at the end of the previous year.
+   * - Years before the first opening balance, for someone with none: nothing (unpaid leave is still possible).
+   * Every paid leave type draws from the same pool; UNPAID_LEAVE never does.
+   */
   public async getLeaveBalance(empCodeInput: string, year: number = Number(istToday().slice(0, 4))): Promise<LeaveBalance> {
     requireDb();
     const empCode = normalizeEmpCode(empCodeInput);
-    const quota = policyService.getSettings().leaves;
-    const rows = await RequestModel.find({
-      empCode,
-      requestType: 'LEAVE',
-      leaveYear: year,
-      status: { $in: ACTIVE_STATUSES },
-    }).lean();
+    const perYear = policyService.getSettings().leaves.casualLeave;
 
-    const sum = (type: LeaveType, statuses: readonly RequestStatus[]) =>
-      rows.filter((r: any) => r.leaveType === type && statuses.includes(r.status)).reduce((a: number, r: any) => a + (r.days ?? 1), 0);
-    const entry = (type: Exclude<LeaveType, 'UNPAID_LEAVE'>, q: number) => {
-      const used = sum(type, EFFECTIVE_STATUSES);
-      return { quota: q, used, pending: sum(type, ['PENDING']), available: Math.max(0, q - used) };
+    const compute = async (y: number): Promise<LeaveBalance> => {
+      const opening = await LeaveOpeningModel.findOne({ empCode, year: y }).lean();
+      let quota = 0;
+      let carriedOver = 0;
+      let fromDate = '';
+      if (opening) {
+        carriedOver = opening.balance;
+        fromDate = opening.fromDate;
+      } else if (y > LEAVE_POOL_START_YEAR) {
+        quota = perYear;
+        carriedOver = (await compute(y - 1)).available;
+      }
+      const rows = await RequestModel.find({
+        empCode, requestType: 'LEAVE', leaveYear: y, leaveType: { $ne: 'UNPAID_LEAVE' }, status: { $in: ACTIVE_STATUSES },
+        ...(fromDate ? { date: { $gte: fromDate } } : {}),
+      }).lean();
+      const sum = (statuses: readonly RequestStatus[]) =>
+        rows.filter((r: any) => statuses.includes(r.status)).reduce((a: number, r: any) => a + (r.days ?? 1), 0);
+      const used = sum(EFFECTIVE_STATUSES);
+      const entitled = quota + carriedOver;
+      return { empCode, year: y, quota, carriedOver, entitled, used, pending: sum(['PENDING']), available: Math.max(0, entitled - used) };
     };
-    return {
-      empCode,
-      year,
-      balances: {
-        CASUAL_LEAVE: entry('CASUAL_LEAVE', quota.casualLeave),
-        SICK_LEAVE: entry('SICK_LEAVE', quota.sickLeave),
-        EARNED_LEAVE: entry('EARNED_LEAVE', quota.earnedLeave),
-        COMP_OFF: entry('COMP_OFF', quota.compOff),
-      },
-    };
+    return compute(year);
   }
 
   public parseComment = (v: unknown) => optionalString(v, 'comment', 500);

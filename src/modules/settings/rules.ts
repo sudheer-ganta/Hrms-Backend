@@ -126,7 +126,7 @@ export function buildRules(policy: HRMSPolicySettings): RulesDocument {
       title: 'Leave and requests',
       editableIn: 'Settings → Work hours & pay rules (leave days per year)',
       rules: [
-        { title: 'Leave days per year', detail: `Casual ${policy.leaves.casualLeave}, sick ${policy.leaves.sickLeave}, earned ${policy.leaves.earnedLeave}, comp-off ${policy.leaves.compOff} days.` },
+        { title: 'Leave days per year', detail: `One leave balance for everyone: ${policy.leaves.casualLeave} days added each 1 January. Days not used carry over to the next year.` },
         { title: 'How a request moves', detail: 'Waiting → Approved → Saved in attendance. The manager can say No. The employee can cancel a request that is still waiting. A saved request can be taken back, with a reason.' },
         { title: 'Limits', detail: 'One request can cover at most 31 days and cannot cross into the next year. Leave is refused if the balance is too low (unpaid leave is always allowed). Weekly offs and holidays inside the dates are not counted as leave. Two requests cannot cover the same day.' },
         { title: 'Half-day leave', detail: 'A paid half-day leave costs no pay, because the leave balance covers it. An unpaid half-day leave cuts half a day of pay.' },

@@ -64,6 +64,7 @@ describe('security regressions (real app + MongoDB)', { skip: SKIP }, () => {
       assert.deepEqual(r.body.data.map((p: any) => p.empCode), ['E001']);
     });
     test('an employee cannot cancel or approve someone else\'s request', async () => {
+      await h.models.LeaveOpeningModel.updateOne({ empCode: 'E002', year: 2026 }, { $set: { balance: 12, fromDate: '2026-01-01' } }, { upsert: true });
       const created = await h.call('POST', '/requests', { token: h.tokens.employee2, body: { requestType: 'LEAVE', leaveType: 'CASUAL_LEAVE', date: '2026-11-03', reason: 'IDOR check' } });
       assert.equal(created.status, 201, JSON.stringify(created.body));
       const id = created.body.data.id;

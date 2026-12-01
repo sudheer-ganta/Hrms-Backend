@@ -377,6 +377,8 @@ describe('HRMS end-to-end (real app, real MongoDB)', { skip: SKIP }, () => {
     let punchReqId = '';
 
     test('employee submits leave → PENDING, balance not yet deducted; name comes from the master', async () => {
+      // Opening balances as imported from the leave sheet: E001 has 12 days, E002 only 1.
+      await h.models.LeaveOpeningModel.create([{ empCode: 'E001', year: 2026, balance: 12, fromDate: '2026-01-01' }, { empCode: 'E002', year: 2026, balance: 1, fromDate: '2026-01-01' }]);
       const r = await h.call('POST', '/requests', { token: t().employee1, body: { empName: 'Spoofed', requestType: 'LEAVE', leaveType: 'CASUAL_LEAVE', date: D, reason: 'family event' } });
       ok(r, 201);
       assert.equal(r.body.data.status, 'PENDING');
@@ -384,15 +386,15 @@ describe('HRMS end-to-end (real app, real MongoDB)', { skip: SKIP }, () => {
       assert.equal(r.body.data.days, 1);
       leaveId = r.body.data.id;
       const bal = (await h.call('GET', '/requests/balance/E001', { token: t().employee1 })).body.data;
-      assert.equal(bal.balances.CASUAL_LEAVE.used, 0);
-      assert.equal(bal.balances.CASUAL_LEAVE.pending, 1);
-      assert.equal(bal.balances.CASUAL_LEAVE.available, 12);
+      assert.equal(bal.used, 0);
+      assert.equal(bal.pending, 1);
+      assert.equal(bal.available, bal.entitled);
     });
 
     test('overlapping request and over-balance request are refused', async () => {
       assert.equal((await h.call('POST', '/requests', { token: t().employee1, body: { requestType: 'LEAVE', leaveType: 'SICK_LEAVE', date: D, reason: 'dup' } })).status, 409);
       assert.equal((await h.call('POST', '/requests', { token: t().employee1, body: { requestType: 'LEAVE', leaveType: 'COMP_OFF', date: D2, endDate: addDays(D2, 0), halfDay: true, reason: 'ok half' } })).status, 201);
-      const tooMany = await h.call('POST', '/requests', { token: t().employee2, body: { requestType: 'LEAVE', leaveType: 'COMP_OFF', date: addDays(istToday(), -20), endDate: addDays(istToday(), -15), reason: 'too long' } });
+      const tooMany = await h.call('POST', '/requests', { token: t().employee2, body: { requestType: 'LEAVE', leaveType: 'COMP_OFF', date: addDays(istToday(), -40), endDate: addDays(istToday(), -10), reason: 'too long' } });
       assert.equal(tooMany.status, 422);
     });
 
@@ -414,8 +416,8 @@ describe('HRMS end-to-end (real app, real MongoDB)', { skip: SKIP }, () => {
       const pay = (await h.call('GET', `/payroll/employee/E001?month=${D.slice(0, 7)}`, { token: t().employee1 })).body.data;
       assert.ok(pay.leaveDays >= 1);
       const bal = (await h.call('GET', '/requests/balance/E001', { token: t().employee1 })).body.data;
-      assert.equal(bal.balances.CASUAL_LEAVE.used, 1);
-      assert.equal(bal.balances.CASUAL_LEAVE.available, 11);
+      assert.equal(bal.used, 1);
+      assert.equal(bal.available, bal.entitled - 1);
     });
 
     test('an approved request cannot be silently re-approved or rejected; revoke is the explicit reversal', async () => {
@@ -433,7 +435,7 @@ describe('HRMS end-to-end (real app, real MongoDB)', { skip: SKIP }, () => {
       const cal = (await h.call('GET', `/attendance/calendar?month=${D.slice(0, 7)}`, { token: t().employee1 })).body.data;
       assert.equal(cal.days.find((x: any) => x.businessDate === D).status, 'ABSENT');
       const bal = (await h.call('GET', '/requests/balance/E001', { token: t().employee1 })).body.data;
-      assert.equal(bal.balances.CASUAL_LEAVE.used, 0, 'balance restored');
+      assert.equal(bal.used, 0, 'balance restored');
     });
 
     test('reject path: PENDING → REJECTED has no attendance effect and cannot be approved later', async () => {

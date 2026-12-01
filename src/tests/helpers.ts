@@ -50,6 +50,7 @@ export async function startHarness(): Promise<Harness> {
   const { AttendanceDayModel } = await import('../modules/attendance/attendanceDay.model.js');
   const { InOutModel } = await import('../modules/attendance/inOut.model.js');
   const { RequestModel } = await import('../modules/requests/requests.model.js');
+  const { LeaveOpeningModel } = await import('../modules/requests/leaveOpening.model.js');
   const { AttendanceAdjustmentModel } = await import('../modules/attendance/attendanceAdjustment.model.js');
   const { PayrollRunModel, PayrollSnapshotModel } = await import('../modules/payroll/payrollRun.model.js');
   const { etimeofficeClient } = await import('../modules/etimeoffice/etimeoffice.client.js');
@@ -97,7 +98,7 @@ export async function startHarness(): Promise<Harness> {
 
   return {
     base, tokens, call,
-    models: { AuditLogModel, UserModel, EmployeeModel, AttendanceModel, AttendanceDayModel, InOutModel, RequestModel, AttendanceAdjustmentModel, PayrollRunModel, PayrollSnapshotModel },
+    models: { LeaveOpeningModel, AuditLogModel, UserModel, EmployeeModel, AttendanceModel, AttendanceDayModel, InOutModel, RequestModel, AttendanceAdjustmentModel, PayrollRunModel, PayrollSnapshotModel },
     services: { etimeofficeClient, syncService, policyService, authService },
     stop: async () => {
       await new Promise<void>((r) => server.close(() => r()));
