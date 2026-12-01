@@ -4,6 +4,8 @@ import { attendanceService, parseCompany, DASHBOARD_LIST_CATEGORIES, DashboardLi
 import { attendanceDayService } from './attendanceDay.service.js';
 import { AttendanceAdjustmentModel } from './attendanceAdjustment.model.js';
 import { punchService } from './punch.service.js';
+import { PUNCH_REQUEST_STATUSES } from './punchRequest.model.js';
+import { auditService } from '../audit/audit.service.js';
 import { ATTENDANCE_STATUSES, AttendanceStatus } from './attendanceStatus.js';
 import { payrollRunService } from '../payroll/payrollRun.service.js';
 import { handle, ApiError } from '../../utils/apiError.js';
@@ -133,11 +135,47 @@ export class AttendanceController {
 
   public recordPunch = handle(async (req: AuthRequest, res: Response) => {
     const u = req.user!;
-    const result = await punchService.recordPunch(
-      { ...requireObject(req.body ?? {}), userAgent: req.headers['user-agent'] },
-      { id: u.id, role: u.role, empCode: u.empCode, name: u.name }
-    );
+    const input = { ...requireObject(req.body ?? {}), userAgent: req.headers['user-agent'] };
+    const actor = { id: u.id, role: u.role, empCode: u.empCode, name: u.name };
+    // Super Admin / Founder punch directly. Everyone else (employees, HR) sends a request that an administrator approves.
+    const isAdmin = u.role === 'SUPER_ADMIN' || u.role === 'FOUNDER';
+    const result = isAdmin ? await punchService.recordPunch(input, actor) : await punchService.requestPunch(input, actor);
     res.json({ success: true, data: result });
+  });
+
+  /** GET /attendance/punch-requests?status=PENDING (admin): check-ins / check-outs waiting for approval. */
+  public listPunchRequests = handle(async (req: AuthRequest, res: Response) => {
+    const status = optionalEnum(req.query.status, PUNCH_REQUEST_STATUSES, 'status');
+    res.json({ success: true, data: await punchService.listRequests({ status, empCode: parseEmp(req.query.employeeCode) }) });
+  });
+
+  public approvePunchRequest = handle(async (req: AuthRequest, res: Response) => {
+    const body = typeof req.body === 'object' && req.body ? req.body : {};
+    const data = await punchService.approveRequest(asString(req.params.id) ?? '', { name: req.user?.name || req.user?.email || 'Admin' }, asString(body.comment)?.slice(0, 300));
+    res.json({ success: true, data, message: `${data.empName}'s ${data.punchType === 'IN' ? 'check-in' : 'check-out'} was approved.` });
+  });
+
+  public rejectPunchRequest = handle(async (req: AuthRequest, res: Response) => {
+    const body = typeof req.body === 'object' && req.body ? req.body : {};
+    const data = await punchService.rejectRequest(asString(req.params.id) ?? '', { name: req.user?.name || req.user?.email || 'Admin' }, asString(body.comment)?.slice(0, 300));
+    res.json({ success: true, data, message: `${data.empName}'s ${data.punchType === 'IN' ? 'check-in' : 'check-out'} was rejected.` });
+  });
+
+  /** POST /attendance/punches/reset: delete the web check-out, or the check-in and check-out, of one employee-day (admin). */
+  public resetPunches = handle(async (req: AuthRequest, res: Response) => {
+    const body = requireObject(req.body);
+    const code = parseEmp(body.employeeCode);
+    if (!code) throw ApiError.validation('employeeCode is required.', [{ field: 'employeeCode', issue: 'Required' }]);
+    const date = requireDate(body.businessDate, 'businessDate');
+    const scope = requireEnum(body.scope, ['OUT', 'ALL'] as const, 'scope');
+    const reason = requireNonEmptyString(body.reason, 'reason', 300);
+    await payrollRunService.assertDatesOpen([date], 'Deleting punches');
+    const result = await punchService.resetPunches(code, date, scope);
+    await auditService.record({
+      action: 'ACTION', entity: 'attendance_records', entityLabel: `${code} ${date}`,
+      summary: `Deleted ${scope === 'OUT' ? 'the check-out' : 'the check-in and check-out'} of ${code} on ${date}: ${reason.trim()}`,
+    });
+    res.json({ success: true, data: result, message: `Deleted ${result.deleted} punch${result.deleted === 1 ? '' : 'es'} for ${date}.` });
   });
 
   /**

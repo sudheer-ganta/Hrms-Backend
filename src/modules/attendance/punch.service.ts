@@ -1,4 +1,6 @@
+import mongoose from 'mongoose';
 import { AttendanceModel } from './attendance.model.js';
+import { PunchRequestModel, PunchRequestStatus } from './punchRequest.model.js';
 import { attendanceDayService } from './attendanceDay.service.js';
 import { employeeMasterService } from '../employees/employeeMaster.service.js';
 import { policyService, isOvernightShift } from '../settings/policy.service.js';
@@ -32,6 +34,8 @@ export interface PunchStatusDTO {
   statusLabel: string;
   inProgress: boolean;
   geofence: { mode: 'ENFORCE' | 'OFF'; configured: boolean };
+  /** A check-in / check-out the employee sent that is still waiting for an administrator. */
+  pendingPunch: { id: string; punchType: 'IN' | 'OUT'; requestedAt: string; requestedTime: string } | null;
 }
 
 export interface PunchResultDTO extends PunchStatusDTO {
@@ -39,6 +43,20 @@ export interface PunchResultDTO extends PunchStatusDTO {
   siteId: string | null;
   geofenceResult: 'INSIDE' | 'OVERRIDDEN' | 'NOT_ENFORCED';
   message: string;
+}
+
+/** What an employee gets back after pressing the button: nothing is punched yet. */
+export interface PunchRequestResultDTO extends PunchStatusDTO {
+  action: 'REQUESTED';
+  pending: true;
+  message: string;
+}
+
+export interface PunchRequestDTO {
+  id: string; empCode: string; empName: string; punchType: 'IN' | 'OUT'; businessDate: string;
+  requestedAt: string; requestedTime: string; status: PunchRequestStatus;
+  geofenceResult: string; accuracy: number | null;
+  reviewedBy: string | null; reviewedAt: string | null; reviewComment: string | null;
 }
 
 class PunchService {
@@ -85,7 +103,11 @@ class PunchService {
     const policy = policyService.getSettings();
     const geo = await this.geofenceInfo();
     const count = punches.length;
+    const pending: any = await PunchRequestModel.findOne({ empCode, status: 'PENDING' }).sort({ requestedAt: -1 }).lean();
     return {
+      pendingPunch: pending
+        ? { id: String(pending._id), punchType: pending.punchType, requestedAt: new Date(pending.requestedAt).toISOString(), requestedTime: istTimeFromInstant(new Date(pending.requestedAt)) }
+        : null,
       empCode,
       businessDate,
       serverTimeIst: istTimeWithSecondsFromInstant(now),
@@ -131,10 +153,161 @@ class PunchService {
     const businessDate = await this.businessDateFor(empCode, now, punchType);
     await payrollRunService.assertMonthOpen(businessDate.slice(0, 7), 'Recording this punch');
 
-    // ---- geofence: a real rule, with an explicit admin override ----
+    const { siteId, geofenceResult } = await this.checkGeofence(profile.location || null, lat, lng, accuracy, override);
+    const punches = await this.punchesOn(empCode, businessDate);
+    const action = this.decideAction(punches, punchType, now);
+
+    await this.insertPunch({
+      empCode, name: profile.name, siteId, action, businessDate, now, lat, lng, accuracy, note, geofenceResult,
+      punchedBy: { id: actor.id, name: actor.name }, userAgent: String(body.userAgent || '').slice(0, 200) || undefined,
+    });
+    await attendanceDayService.recompute(empCode, businessDate);
+
+    const status = await this.getTodayStatus(empCode, now);
+    const time = istTimeFromInstant(now);
+    return {
+      ...status,
+      action,
+      siteId,
+      geofenceResult,
+      message: action === 'CHECKED_IN' ? `Checked in at ${time} IST.` : `Checked out at ${time} IST. Worked so far: ${Math.floor(status.workMinutes / 60)}h ${status.workMinutes % 60}m.`,
+    };
+  }
+
+  // ------------------------------------------------------------------ approval flow (employees)
+
+  /**
+   * An employee's check-in / check-out does not write a punch. It becomes a request that waits for an administrator;
+   * the punch is written (at the time the employee pressed the button) only when it is approved.
+   */
+  public async requestPunch(
+    input: unknown,
+    actor: { id: string; role: UserRole; empCode?: string; name: string },
+    now: Date = new Date()
+  ): Promise<PunchRequestResultDTO> {
+    requireDb();
+    const body = requireObject(input);
+    const empCode = normalizeEmpCode(actor.empCode);
+    if (!empCode) throw ApiError.validation('Employee code is required to record a punch.', [{ field: 'empCode', issue: 'Required' }]);
+    const punchType = (body.punchType ?? 'AUTO') as PunchType;
+    if (!['IN', 'OUT', 'AUTO'].includes(punchType)) throw ApiError.validation('punchType must be IN, OUT or AUTO.', [{ field: 'punchType', issue: 'Invalid value' }]);
+    const lat = optionalNumber(body.latitude, 'latitude', { min: -90, max: 90 });
+    const lng = optionalNumber(body.longitude, 'longitude', { min: -180, max: 180 });
+    const accuracy = optionalNumber(body.accuracy, 'accuracy', { min: 0, max: 100000 });
+    if (body.override === true) throw ApiError.forbidden('Only an administrator can override the location check.');
+
+    const profile = await employeeMasterService.findProfile(empCode);
+    if (!profile) throw ApiError.notFound(`Employee ${empCode} not found.`);
+    if (profile.status !== 'active') throw ApiError.rule(`Employee ${empCode} is not active.`);
+
+    const businessDate = await this.businessDateFor(empCode, now, punchType);
+    await payrollRunService.assertMonthOpen(businessDate.slice(0, 7), 'Recording this punch');
+    if (await PunchRequestModel.exists({ empCode, status: 'PENDING' })) {
+      throw ApiError.conflict('Your last check-in / check-out is still waiting for approval. Please wait for the administrator.');
+    }
+
+    const { siteId, geofenceResult } = await this.checkGeofence(profile.location || null, lat, lng, accuracy, false);
+    const punches = await this.punchesOn(empCode, businessDate);
+    const action = this.decideAction(punches, punchType, now);
+    const type: 'IN' | 'OUT' = action === 'CHECKED_IN' ? 'IN' : 'OUT';
+
+    await PunchRequestModel.create({
+      empCode, empName: profile.name, punchType: type, requestedAt: now, businessDate, siteId: siteId ?? undefined,
+      latitude: lat, longitude: lng, accuracy, geofenceResult, requestedBy: actor.id, status: 'PENDING',
+      userAgent: String(body.userAgent || '').slice(0, 200) || undefined,
+    });
+
+    const status = await this.getTodayStatus(empCode, now);
+    return {
+      ...status,
+      action: 'REQUESTED',
+      pending: true,
+      message: `Your ${type === 'IN' ? 'check-in' : 'check-out'} at ${istTimeFromInstant(now)} IST was sent to the administrator. It will count once they approve it.`,
+    };
+  }
+
+  public async listRequests(q: { status?: PunchRequestStatus; empCode?: string; limit?: number } = {}): Promise<PunchRequestDTO[]> {
+    requireDb();
+    const filter: Record<string, unknown> = {};
+    if (q.status) filter.status = q.status;
+    if (q.empCode) filter.empCode = q.empCode;
+    const rows = await PunchRequestModel.find(filter).sort({ requestedAt: -1 }).limit(Math.min(q.limit ?? 200, 500)).lean();
+    return (rows as any[]).map((r) => this.toRequestDTO(r));
+  }
+
+  /** Approve: the punch is written now, stamped with the time the employee asked. */
+  public async approveRequest(id: string, actor: { name: string }, comment?: string): Promise<PunchRequestDTO> {
+    requireDb();
+    const req: any = await this.pendingRequest(id);
+    const profile = await employeeMasterService.findProfile(req.empCode);
+    if (!profile) throw ApiError.notFound(`Employee ${req.empCode} not found.`);
+    await payrollRunService.assertMonthOpen(String(req.businessDate).slice(0, 7), 'Approving this punch');
+
+    const at = new Date(req.requestedAt);
+    const punches = await this.punchesOn(req.empCode, req.businessDate);
+    const action = this.decideAction(punches, req.punchType, at);
+    await this.insertPunch({
+      empCode: req.empCode, name: profile.name, siteId: req.siteId ?? null, action, businessDate: req.businessDate, now: at,
+      lat: req.latitude, lng: req.longitude, accuracy: req.accuracy, note: undefined, geofenceResult: req.geofenceResult,
+      punchedBy: { id: req.requestedBy, name: req.empName }, userAgent: req.userAgent, approvedBy: actor.name,
+    });
+    await attendanceDayService.recompute(req.empCode, req.businessDate);
+
+    req.status = 'APPROVED'; req.reviewedBy = actor.name; req.reviewedAt = new Date(); if (comment) req.reviewComment = comment;
+    await req.save();
+    return this.toRequestDTO(req.toObject());
+  }
+
+  public async rejectRequest(id: string, actor: { name: string }, comment?: string): Promise<PunchRequestDTO> {
+    requireDb();
+    const req: any = await this.pendingRequest(id);
+    req.status = 'REJECTED'; req.reviewedBy = actor.name; req.reviewedAt = new Date(); if (comment) req.reviewComment = comment;
+    await req.save();
+    return this.toRequestDTO(req.toObject());
+  }
+
+  /**
+   * Administrator reset: removes the web (ESS) check-in / check-out of one employee-day.
+   * scope OUT = only the check-out(s); ALL = the check-in and the check-out (the whole day starts again).
+   * Biometric machine punches are never deleted here (the next machine update would bring them back).
+   */
+  public async resetPunches(empCodeInput: string, businessDate: string, scope: 'OUT' | 'ALL'): Promise<{ deleted: number }> {
+    requireDb();
+    const empCode = normalizeEmpCode(empCodeInput);
+    const filter: Record<string, unknown> = { employeeCode: empCode, entryDate: businessDate, origin: 'ESS_WEB' };
+    if (scope === 'OUT') filter.machineFlag = 'OUT';
+    const count = await AttendanceModel.countDocuments(filter);
+    if (!count) throw ApiError.conflict(scope === 'OUT' ? 'There is no web check-out on that day to delete.' : 'There is no web check-in or check-out on that day to delete. Machine (biometric) punches cannot be deleted here.');
+    const res = await AttendanceModel.deleteMany(filter);
+    await attendanceDayService.recompute(empCode, businessDate);
+    return { deleted: res.deletedCount ?? count };
+  }
+
+  // ------------------------------------------------------------------ shared steps
+
+  private async pendingRequest(id: string) {
+    if (!mongoose.isValidObjectId(id)) throw ApiError.notFound('Punch request not found.');
+    const req = await PunchRequestModel.findById(id);
+    if (!req) throw ApiError.notFound('Punch request not found.');
+    if (req.status !== 'PENDING') throw ApiError.conflict(`This request was already ${req.status.toLowerCase()}.`);
+    return req;
+  }
+
+  private toRequestDTO(r: any): PunchRequestDTO {
+    const at = new Date(r.requestedAt);
+    return {
+      id: String(r._id), empCode: r.empCode, empName: r.empName, punchType: r.punchType, businessDate: r.businessDate,
+      requestedAt: at.toISOString(), requestedTime: istTimeWithSecondsFromInstant(at), status: r.status,
+      geofenceResult: r.geofenceResult, accuracy: r.accuracy ?? null,
+      reviewedBy: r.reviewedBy ?? null, reviewedAt: r.reviewedAt ? new Date(r.reviewedAt).toISOString() : null, reviewComment: r.reviewComment ?? null,
+    };
+  }
+
+  /** The location rule: a real rule, with an explicit admin override. */
+  private async checkGeofence(profileSite: string | null, lat: number | undefined, lng: number | undefined, accuracy: number | undefined, override: boolean) {
     const policy = policyService.getSettings();
     const geo = await this.geofenceInfo();
-    let siteId: string | null = profile.location || null;
+    let siteId: string | null = profileSite;
     let geofenceResult: PunchResultDTO['geofenceResult'] = 'NOT_ENFORCED';
     if (policy.ess.geofenceMode === 'ENFORCE' && geo.configured) {
       if (lat === undefined || lng === undefined) {
@@ -150,54 +323,49 @@ class PunchService {
         else throw ApiError.rule('You are outside the allowed punch locations. Move to your office/unit, or ask an administrator.');
       }
     }
+    return { siteId, geofenceResult };
+  }
 
-    // ---- decide IN / OUT from the day's raw punches ----
-    const punches = await this.punchesOn(empCode, businessDate);
+  /** IN or OUT from the day's raw punches (double-tap protected). */
+  private decideAction(punches: any[], punchType: PunchType, now: Date): 'CHECKED_IN' | 'CHECKED_OUT' {
     const last = punches[punches.length - 1] as any;
     if (last && (now.getTime() - new Date(last.punchDateTime).getTime()) / 1000 < MIN_GAP_SECONDS) {
       throw ApiError.conflict(`A punch was just recorded at ${istTimeFromInstant(new Date(last.punchDateTime))}. Please wait a minute.`);
     }
-    let action: 'CHECKED_IN' | 'CHECKED_OUT';
     if (punchType === 'IN') {
       if (punches.length) throw ApiError.conflict(`Already checked in at ${istTimeFromInstant(new Date((punches[0] as any).punchDateTime))}.`);
-      action = 'CHECKED_IN';
-    } else if (punchType === 'OUT') {
-      if (!punches.length) throw ApiError.conflict('You have not checked in today.');
-      action = 'CHECKED_OUT';
-    } else {
-      action = punches.length ? 'CHECKED_OUT' : 'CHECKED_IN';
+      return 'CHECKED_IN';
     }
+    if (punchType === 'OUT') {
+      if (!punches.length) throw ApiError.conflict('You have not checked in today.');
+      return 'CHECKED_OUT';
+    }
+    return punches.length ? 'CHECKED_OUT' : 'CHECKED_IN';
+  }
 
-    const entryDate = businessDateFromInstant(now);
-    const entryTime = istTimeWithSecondsFromInstant(now);
-    const sourceId = (siteId || 'unassigned').toLowerCase();
-    const hash = createRawPunchHash({ origin: 'ESS_WEB', sourceId, employeeCode: empCode, entryDate, entryTime, machineId: `ESS:${action}` });
+  private async insertPunch(p: {
+    empCode: string; name: string; siteId: string | null; action: 'CHECKED_IN' | 'CHECKED_OUT'; businessDate: string; now: Date;
+    lat?: number; lng?: number; accuracy?: number; note?: string; geofenceResult: string; punchedBy: { id: string; name: string }; userAgent?: string; approvedBy?: string;
+  }): Promise<void> {
+    const entryDate = businessDateFromInstant(p.now);
+    const entryTime = istTimeWithSecondsFromInstant(p.now);
+    const sourceId = (p.siteId || 'unassigned').toLowerCase();
+    const hash = createRawPunchHash({ origin: 'ESS_WEB', sourceId, employeeCode: p.empCode, entryDate, entryTime, machineId: `ESS:${p.action}` });
 
     // Raw punches are immutable facts: insert-only, idempotent on the hash.
     await AttendanceModel.updateOne(
       { vendorRecordHash: hash },
       {
         $setOnInsert: {
-          sourceId, sourceName: 'ESS Web', siteId: siteId || undefined, employeeCode: empCode, vendorEmployeeCode: empCode,
-          employeeName: profile.name, punchDateTime: now, entryDate: businessDate, entryTime, machineId: 'ESS',
-          machineFlag: action === 'CHECKED_IN' ? 'IN' : 'OUT', origin: 'ESS_WEB',
-          latitude: lat, longitude: lng, accuracy, syncedAt: now, vendorRecordHash: hash,
-          meta: { note, geofence: geofenceResult, punchedBy: actor.id, punchedByName: actor.name, userAgent: String(body.userAgent || '').slice(0, 200) || undefined },
+          sourceId, sourceName: 'ESS Web', siteId: p.siteId || undefined, employeeCode: p.empCode, vendorEmployeeCode: p.empCode,
+          employeeName: p.name, punchDateTime: p.now, entryDate: p.businessDate, entryTime, machineId: 'ESS',
+          machineFlag: p.action === 'CHECKED_IN' ? 'IN' : 'OUT', origin: 'ESS_WEB',
+          latitude: p.lat, longitude: p.lng, accuracy: p.accuracy, syncedAt: p.now, vendorRecordHash: hash,
+          meta: { note: p.note, geofence: p.geofenceResult, punchedBy: p.punchedBy.id, punchedByName: p.punchedBy.name, approvedBy: p.approvedBy, userAgent: p.userAgent },
         },
       },
       { upsert: true }
     );
-    await attendanceDayService.recompute(empCode, businessDate);
-
-    const status = await this.getTodayStatus(empCode, now);
-    const time = istTimeFromInstant(now);
-    return {
-      ...status,
-      action,
-      siteId,
-      geofenceResult,
-      message: action === 'CHECKED_IN' ? `Checked in at ${time} IST.` : `Checked out at ${time} IST. Worked so far: ${Math.floor(status.workMinutes / 60)}h ${status.workMinutes % 60}m.`,
-    };
   }
 }
 

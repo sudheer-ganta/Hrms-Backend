@@ -219,10 +219,18 @@ describe('HRMS end-to-end (real app, real MongoDB)', { skip: SKIP }, () => {
       assert.equal(status0.body.data.nextAction, 'IN');
       const inn = await h.call('POST', '/attendance/punch', { token: t().employee1, body: { punchType: 'IN', latitude: 13.0674, longitude: 77.7421, accuracy: 15 } });
       ok(inn);
-      assert.equal(inn.body.data.action, 'CHECKED_IN');
-      assert.equal(inn.body.data.siteId, 'budigere');
-      assert.equal(inn.body.data.geofenceResult, 'INSIDE');
+      // An employee's punch is only a request until an administrator approves it.
+      assert.equal(inn.body.data.action, 'REQUESTED');
+      assert.equal(inn.body.data.pending, true);
+      assert.equal(await h.models.AttendanceModel.countDocuments({ employeeCode: 'E001', origin: 'ESS_WEB' }), 0);
+      const pendingList = await h.call('GET', '/attendance/punch-requests?status=PENDING&employeeCode=E001', { token: t().founder });
+      ok(pendingList);
+      assert.equal(pendingList.body.data.length, 1);
+      ok(await h.call('POST', `/attendance/punch-requests/${pendingList.body.data[0].id}/approve`, { token: t().founder, body: {} }));
       assert.equal(await h.models.AttendanceModel.countDocuments({ employeeCode: 'E001', origin: 'ESS_WEB' }), 1);
+      const written: any = await h.models.AttendanceModel.findOne({ employeeCode: 'E001', origin: 'ESS_WEB' }).lean();
+      assert.equal(written.siteId, 'budigere');
+      assert.equal(written.meta.geofence, 'INSIDE');
       assert.equal(await h.models.AttendanceDayModel.countDocuments({ employeeCode: 'E001', businessDate: istToday() }), 1);
       assert.equal(await h.models.AttendanceModel.countDocuments({ sourceId: 'web-portal' }), 0);
     });
@@ -238,7 +246,9 @@ describe('HRMS end-to-end (real app, real MongoDB)', { skip: SKIP }, () => {
       await h.models.AttendanceModel.collection.updateOne({ employeeCode: 'E001', origin: 'ESS_WEB' }, { $set: { punchDateTime: new Date(Date.now() - 5 * 60_000) } });
       const out = await h.call('POST', '/attendance/punch', { token: t().employee1, body: { punchType: 'OUT', latitude: 13.0674, longitude: 77.7421 } });
       ok(out);
-      assert.equal(out.body.data.action, 'CHECKED_OUT');
+      assert.equal(out.body.data.action, 'REQUESTED');
+      const outPending = await h.call('GET', '/attendance/punch-requests?status=PENDING&employeeCode=E001', { token: t().founder });
+      ok(await h.call('POST', `/attendance/punch-requests/${outPending.body.data[0].id}/approve`, { token: t().founder, body: {} }));
       assert.equal(await h.models.AttendanceDayModel.countDocuments({ employeeCode: 'E001', businessDate: today }), 1);
 
       // make the day a deterministic 09:00-17:30 and recompute through the controlled endpoint

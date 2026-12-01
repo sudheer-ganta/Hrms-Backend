@@ -11,6 +11,10 @@ router.get('/punch/today', ...access.EMPLOYEE_SELF, AttendanceController.getToda
 router.post('/punch', ...access.EMPLOYEE_SELF, AttendanceController.recordPunch);
 
 // HR_OR_ABOVE: timesheet, raw swipes, stats, recompute, manual day adjustments
+router.get('/punch-requests', ...access.HR_OR_ABOVE, AttendanceController.listPunchRequests);
+router.post('/punch-requests/:id/approve', ...access.HR_OR_ABOVE, requireOtp, AttendanceController.approvePunchRequest);
+router.post('/punch-requests/:id/reject', ...access.HR_OR_ABOVE, requireOtp, AttendanceController.rejectPunchRequest);
+router.post('/punches/reset', ...access.HR_OR_ABOVE, requireOtp, AttendanceController.resetPunches);
 router.get('/raw-swipes', ...access.HR_OR_ABOVE, AttendanceController.getRawPunches);
 router.get('/timesheet', ...access.HR_OR_ABOVE, AttendanceController.getTimesheet);
 router.get('/stats', ...access.HR_OR_ABOVE, AttendanceController.getDashboardStats);
