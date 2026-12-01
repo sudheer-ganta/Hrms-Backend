@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { AttendanceModel } from './attendance.model.js';
-import { emailService } from '../payroll/email.service.js';
+import { notifyNewPunchRequest, notifyPunchDecision } from './punchNotifier.js';
 import { PunchRequestModel, PunchRequestStatus } from './punchRequest.model.js';
 import { attendanceDayService } from './attendanceDay.service.js';
 import { employeeMasterService } from '../employees/employeeMaster.service.js';
@@ -217,6 +217,7 @@ class PunchService {
       latitude: lat, longitude: lng, accuracy, geofenceResult, requestedBy: actor.id, status: 'PENDING',
       userAgent: String(body.userAgent || '').slice(0, 200) || undefined,
     });
+    notifyNewPunchRequest({ empCode, empName: profile.name, punchType: type, businessDate, requestedTime: istTimeWithSecondsFromInstant(now), status: 'PENDING', geofenceResult });
 
     const status = await this.getTodayStatus(empCode, now);
     return {
@@ -257,7 +258,7 @@ class PunchService {
     req.status = 'APPROVED'; req.reviewedBy = actor.name; req.reviewedAt = new Date(); if (comment) req.reviewComment = comment;
     await req.save();
     const dto = this.toRequestDTO(req.toObject());
-    this.notifyDecision(dto);
+    notifyPunchDecision(dto);
     return dto;
   }
 
@@ -267,30 +268,10 @@ class PunchService {
     req.status = 'REJECTED'; req.reviewedBy = actor.name; req.reviewedAt = new Date(); if (comment) req.reviewComment = comment;
     await req.save();
     const dto = this.toRequestDTO(req.toObject());
-    this.notifyDecision(dto);
+    notifyPunchDecision(dto);
     return dto;
   }
 
-  /** Tells the employee the outcome by email (if their profile has one). Fire-and-forget: a mail problem never fails the decision. */
-  private notifyDecision(r: PunchRequestDTO): void {
-    (async () => {
-      const profile = await employeeMasterService.findProfile(r.empCode);
-      if (!profile?.email) { console.log(`[punch] no email on profile ${r.empCode}; decision mail skipped`); return; }
-      const esc = (v: unknown) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-      const what = r.punchType === 'IN' ? 'check-in' : 'check-out';
-      const approved = r.status === 'APPROVED';
-      const word = approved ? 'approved' : 'rejected';
-      const colour = approved ? '#047857' : '#b91c1c';
-      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"></head>
-<body style="font-family:Arial,sans-serif;background:#f8fafc;margin:0;padding:24px;color:#0f172a">
-<div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #cbd5e1;padding:20px;font-size:14px">
-  <h2 style="margin:0 0 6px">Your ${what} was <span style="color:${colour}">${word}</span></h2>
-  <p style="margin:0 0 14px;color:#475569">Hi ${esc(r.empName)}, your ${what} at <strong>${esc(r.requestedTime)}</strong> on ${esc(r.businessDate)} was ${word}${r.reviewedBy ? ` by ${esc(r.reviewedBy)}` : ''}.${approved ? ' It now counts in your attendance.' : ' It was not added to your attendance.'}</p>
-  ${r.reviewComment ? `<p style="margin:0;padding:10px;background:#f1f5f9;border-radius:6px"><strong>Note:</strong> ${esc(r.reviewComment)}</p>` : ''}
-</div></body></html>`;
-      await emailService.sendMail(profile.email, `Your ${what} on ${r.businessDate} was ${word}`, html);
-    })().catch((e) => console.error(`[punch] decision mail for ${r.empCode} failed: ${e?.message ?? e}`));
-  }
 
   /**
    * Administrator reset: removes the web (ESS) check-in / check-out of one employee-day.

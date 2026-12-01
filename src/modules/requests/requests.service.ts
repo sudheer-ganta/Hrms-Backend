@@ -10,7 +10,7 @@ import { employeeMasterService } from '../employees/employeeMaster.service.js';
 import { payrollRunService } from '../payroll/payrollRun.service.js';
 import { AttendanceAdjustmentModel } from '../attendance/attendanceAdjustment.model.js';
 import { attendanceDayService } from '../attendance/attendanceDay.service.js';
-import { notifyNewRequest, notifyDecision } from './requestNotifier.js';
+import { notifyNewRequest, notifyDecision, notifyCancelled } from './requestNotifier.js';
 import { ApiError } from '../../utils/apiError.js';
 import { requireDb } from '../../config/db.js';
 import { normalizeEmpCode } from '../../utils/empCode.js';
@@ -230,7 +230,9 @@ export class RequestsService {
       { new: true }
     ).lean();
     if (!res) throw ApiError.conflict(`Only a PENDING request can be cancelled (current status: ${req.status}).`);
-    return toRequest(res);
+    const cancelled = toRequest(res);
+    if (actorEmpCode) notifyCancelled(cancelled); // the employee withdrew it: tell the approvers
+    return cancelled;
   }
 
   /** Explicit reversal of an approved/applied request: adjustments are voided and the days recomputed. */
