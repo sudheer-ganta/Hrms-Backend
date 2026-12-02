@@ -96,13 +96,21 @@ describe('shift settings validation', () => {
 describe('overtime counts only whole 30-minute blocks inside the overtime hours', () => {
   test('a few minutes past the start of an overtime hour earn nothing', () => {
     assert.equal(run('09:00', '17:43').overtimeMinutes, 0);   // 13 minutes into 5:30-6:30
-    assert.equal(run('09:00', '17:59').overtimeMinutes, 0);   // 29 minutes
+    assert.equal(run('09:00', '17:59').overtimeMinutes, 30);  // 29 minutes is within 10 of the half hour
     assert.equal(run('09:00', '18:00').overtimeMinutes, 30);  // a full half hour
     assert.equal(run('09:00', '18:10').overtimeMinutes, 30);  // 40 minutes -> 30
   });
+  test('leaving up to 10 minutes short of a block still counts the full block', () => {
+    assert.equal(run('09:00', '18:20').overtimeMinutes, 60);  // 50 minutes, 10 short of the hour
+    assert.equal(run('09:00', '18:25').overtimeMinutes, 60);  // 55 minutes (1229 on 27 Nov)
+    assert.equal(run('09:00', '18:19').overtimeMinutes, 30);  // 49 minutes is more than 10 short
+    assert.equal(run('09:00', '17:51').overtimeMinutes, 30);  // 21 minutes, 9 short of the half hour (1229 on 28 Nov)
+    assert.equal(run('09:00', '17:49').overtimeMinutes, 0);   // 19 minutes is more than 10 short
+  });
   test('time between the windows or after the last one never counts', () => {
     assert.equal(run('09:00', '18:45').overtimeMinutes, 60);  // 6:30-7:00 is a break
-    assert.equal(run('09:00', '19:20').overtimeMinutes, 60);  // 20 minutes into the second window is under one block
+    assert.equal(run('09:00', '19:20').overtimeMinutes, 90);  // 20 minutes into the second window is within 10 of a half hour
+    assert.equal(run('09:00', '19:15').overtimeMinutes, 60);  // 15 minutes into the second window is not
   });
   test('it follows whatever windows Settings has, not fixed times', () => {
     const p: HRMSPolicySettings = { ...policy, shift: shift({ shiftName: 'General Shift', startTime: '09:00', endTime: '17:30', otWindows: [{ start: '17:30', end: '18:30' }, { start: '19:00', end: '21:30' }] }) };

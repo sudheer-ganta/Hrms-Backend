@@ -1,5 +1,5 @@
 import { HRMSPolicySettings, ShiftConfig } from './policy.types.js';
-import { pfPolicy, isOvernightShift, OT_STEP_MINUTES } from './policy.service.js';
+import { pfPolicy, isOvernightShift, OT_STEP_MINUTES, OT_GRACE_MINUTES } from './policy.service.js';
 import { PAYROLL_RULES as R } from '../payroll/payroll.config.js';
 import { hhmmToMinutes, minutesToHhmm } from '../../utils/istTime.js';
 import { describeWindows } from '../sync/syncSchedule.js';
@@ -114,7 +114,7 @@ export function buildRules(policy: HRMSPolicySettings): RulesDocument {
       rules: [
         { title: 'Who gets overtime', detail: 'Only people who have "Eligible for overtime pay" switched on in their details. Nobody else gets overtime, however late they leave.' },
         { title: 'What counts', detail: policy.overtime.enabled
-            ? `Only the time a person stays inside the overtime hours of their shift. General shift overtime hours: ${windows(s)}. Time outside these hours (the shift itself, or a break) is never overtime. A shift with no overtime hours has no overtime. Overtime is counted in blocks of ${OT_STEP_MINUTES} minutes, rounded down, so a few minutes past the start of an overtime hour (like leaving at 5:43 PM) earn nothing.`
+            ? `Only the time a person stays inside the overtime hours of their shift. General shift overtime hours: ${windows(s)}. Time outside these hours (the shift itself, or a break) is never overtime. A shift with no overtime hours has no overtime. Overtime is counted in blocks of ${OT_STEP_MINUTES} minutes. Being up to ${OT_GRACE_MINUTES} minutes short of a block still counts the full block (leaving at 6:25 PM counts the full hour to 6:30), while a few minutes past the start of an overtime hour (like leaving at 5:43 PM) earn nothing.`
             : 'Overtime is switched off for the whole company.' },
         { title: 'The machine\'s overtime figure', detail: 'Not used. Overtime is always worked out from the punches and the overtime hours above.' },
         { title: 'Overtime pay', detail: `For one hour: (Basic + DA) ÷ ${R.otWageDivisorDays} days ÷ ${policy.overtime.hoursPerDay} hours, then times ${R.defaultOtMultiplier}. If a person has their own multiplier, or you set one for the month, that is used instead of ${R.defaultOtMultiplier}.` },

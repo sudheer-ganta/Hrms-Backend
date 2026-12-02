@@ -93,10 +93,13 @@ export const isOvernightShift = (shift: ShiftConfig): boolean => shiftEndMinutes
 
 /** Overtime is counted in blocks of this many minutes: a few stray minutes past a window start (leaving at 5:43) earn nothing. */
 export const OT_STEP_MINUTES = 30;
+/** Leaving up to this many minutes short of a block still earns the whole block (leaving at 6:25 PM counts the full hour to 6:30). */
+export const OT_GRACE_MINUTES = 10;
 
 /**
  * Overtime minutes for one day: the part of [firstIn, lastOut] (minute-of-day) that lies inside the shift's OT windows
- * (whatever HR set in Settings for that shift), rounded DOWN to whole OT_STEP_MINUTES blocks. Time before, between or after
+ * (whatever HR set in Settings for that shift), counted in whole OT_STEP_MINUTES blocks: rounded down, except that being
+ * within OT_GRACE_MINUTES of the next block counts as the full block. Time before, between or after
  * the windows never counts, however late the person leaves.
  * Same-day only; overnight shifts have no overtime windows.
  */
@@ -109,7 +112,7 @@ export function overtimeMinutesIn(shift: ShiftConfig, firstIn: number, lastOut: 
     if (s === null || e === null || e <= s) continue;
     total += Math.max(0, Math.min(lastOut, e) - Math.max(firstIn, s));
   }
-  return Math.floor(total / OT_STEP_MINUTES) * OT_STEP_MINUTES;
+  return Math.floor((total + OT_GRACE_MINUTES) / OT_STEP_MINUTES) * OT_STEP_MINUTES;
 }
 
 /** The named shift an employee is on, or the default shift. Matching ignores case and surrounding spaces. */
