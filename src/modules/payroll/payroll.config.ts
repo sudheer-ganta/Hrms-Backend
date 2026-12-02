@@ -8,7 +8,7 @@
  */
 export const PAYROLL_RULES = {
   /** Bump whenever any number below changes; stored in snapshots. */
-  version: '2026.11-1',
+  version: '2026.12-1',
 
   // --- Salary structure (Annexure K) ---
   basicShareOfCtc: 0.5,

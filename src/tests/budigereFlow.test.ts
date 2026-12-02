@@ -36,14 +36,14 @@ describe('overtime flow end to end: OT tick + punch out', { skip: SKIP }, () => 
     for (const code of ['E001', 'E002']) { await punch(code, '09:00'); await punch(code, '21:15'); }
     await attendanceDayService.recomputeMany([{ employeeCode: 'E001', businessDate: DAY }, { employeeCode: 'E002', businessDate: DAY }]);
 
-    assert.equal((await day('E001')).overtimeMinutes, 195, '5:30-6:30 PM plus 7:00-9:15 PM');
+    assert.equal((await day('E001')).overtimeMinutes, 180, '5:30-6:30 PM plus 7:00-9:15 PM = 3h15m, counted in 30-minute blocks = 3h');
     assert.equal((await day('E002')).overtimeMinutes, 0, 'OT is switched off for this person');
 
     const pay = await h.call('GET', `/payroll/all?month=${monthOf(DAY)}`, { token: t });
     ok(pay);
     const row = (code: string) => pay.body.data.find((p: any) => p.empCode === code);
-    assert.equal(row('E001').totalOtHours, 3.3, 'shown to one decimal');
-    const exact = Math.round(3.25 * (15000 / 26 / 8) * 2 * 100) / 100; // 195 minutes, priced exactly
+    assert.equal(row('E001').totalOtHours, 3, 'three whole hours');
+    const exact = Math.round(3 * (15000 / 26 / 8) * 2 * 100) / 100; // 180 minutes, priced exactly
     assert.ok(Math.abs(row('E001').otEarnings - exact) < 0.011, 'pay uses the exact minutes, not the rounded hours');
     assert.ok(row('E001').otEarnings > 0, 'OT is paid without anyone typing hours');
     assert.equal(row('E002').totalOtHours, 0);
@@ -55,7 +55,7 @@ describe('overtime flow end to end: OT tick + punch out', { skip: SKIP }, () => 
     ok(await h.call('PUT', '/employees/E001', { token: t, body: { otEligible: false } }));
     assert.equal((await day('E001')).overtimeMinutes, 0);
     ok(await h.call('PUT', '/employees/E001', { token: t, body: { otEligible: true } }));
-    assert.equal((await day('E001')).overtimeMinutes, 195);
+    assert.equal((await day('E001')).overtimeMinutes, 180);
   });
 
   test('HR can still type different OT hours for a person for the month', async () => {

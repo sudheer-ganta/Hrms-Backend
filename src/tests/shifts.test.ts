@@ -39,7 +39,7 @@ describe('overtime = punched time inside the overtime hours', () => {
   test('after the break overtime runs from 7 PM to the punch out, including after 9 PM', () => {
     assert.equal(run('09:00', '19:30').overtimeMinutes, 90);  // 1h before the break + 30m after
     assert.equal(run('09:00', '21:00').overtimeMinutes, 180); // 1h + 2h
-    assert.equal(run('09:00', '22:15').overtimeMinutes, 255); // 1h + 3h15m
+    assert.equal(run('09:00', '22:15').overtimeMinutes, 240); // 1h + 3h15m = 4h15m, counted in 30-minute blocks = 4h
   });
 
   test('the second shift has its own overtime hours', () => {
@@ -90,5 +90,23 @@ describe('shift settings validation', () => {
   test('the default shift can carry overtime hours too', () => {
     const out: any = validatePolicyUpdate({ shift: { otWindows: [{ start: '19:00', end: '23:59' }] } });
     assert.deepEqual(out.shift.otWindows, [{ start: '19:00', end: '23:59' }]);
+  });
+});
+
+describe('overtime counts only whole 30-minute blocks inside the overtime hours', () => {
+  test('a few minutes past the start of an overtime hour earn nothing', () => {
+    assert.equal(run('09:00', '17:43').overtimeMinutes, 0);   // 13 minutes into 5:30-6:30
+    assert.equal(run('09:00', '17:59').overtimeMinutes, 0);   // 29 minutes
+    assert.equal(run('09:00', '18:00').overtimeMinutes, 30);  // a full half hour
+    assert.equal(run('09:00', '18:10').overtimeMinutes, 30);  // 40 minutes -> 30
+  });
+  test('time between the windows or after the last one never counts', () => {
+    assert.equal(run('09:00', '18:45').overtimeMinutes, 60);  // 6:30-7:00 is a break
+    assert.equal(run('09:00', '19:20').overtimeMinutes, 60);  // 20 minutes into the second window is under one block
+  });
+  test('it follows whatever windows Settings has, not fixed times', () => {
+    const p: HRMSPolicySettings = { ...policy, shift: shift({ shiftName: 'General Shift', startTime: '09:00', endTime: '17:30', otWindows: [{ start: '17:30', end: '18:30' }, { start: '19:00', end: '21:30' }] }) };
+    assert.equal(run('09:00', '21:35', { p }).overtimeMinutes, 60 + 150); // capped at 9:30 PM, however late they leave
+    assert.equal(run('09:00', '23:00', { p }).overtimeMinutes, 60 + 150);
   });
 });
