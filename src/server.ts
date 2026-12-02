@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { connectDatabase } from './config/database.js';
 import { ENV, assertEnv } from './config/env.js';
 import { syncScheduler } from './modules/sync/syncScheduler.js';
+import { payrollAutoCloser } from './modules/payroll/payrollAutoClose.js';
 import { policyService } from './modules/settings/policy.service.js';
 import { authService } from './modules/auth/auth.service.js';
 import { siteService } from './modules/sites/site.service.js';
@@ -28,6 +29,7 @@ const startServer = async (): Promise<void> => {
   }
 
   syncScheduler.init();
+  payrollAutoCloser.start();
 
   const server = app.listen(ENV.PORT, () => {
     console.log(`ColorMyles HRMS API listening on :${ENV.PORT} (${ENV.NODE_ENV})`);
@@ -39,6 +41,7 @@ const startServer = async (): Promise<void> => {
     shuttingDown = true;
     console.log(`${signal} received: shutting down gracefully...`);
     syncScheduler.stop(false);
+    payrollAutoCloser.stop();
     // Hard stop if connections do not drain (Render sends SIGKILL after its own grace period anyway).
     const force = setTimeout(() => { console.error('Graceful shutdown timed out; forcing exit.'); process.exit(1); }, 10_000);
     force.unref();
