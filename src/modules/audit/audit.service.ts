@@ -38,6 +38,8 @@ export const diffDocs = (before: any, after: any): AuditChange[] => {
   const changes: AuditChange[] = [];
   for (const k of keys) {
     if (same(a[k], b[k])) continue;
+    // A picture is a big blob: record that it was set / changed / removed, never the data itself.
+    if (k === 'photo') { changes.push({ field: k, oldValue: before && a[k] ? '(picture)' : null, newValue: after && b[k] ? '(picture)' : null }); continue; }
     changes.push({ field: k, oldValue: before ? clip(a[k]) : undefined, newValue: after ? clip(b[k]) : undefined });
   }
   // The hash itself is never stored, but the fact that a password changed is worth knowing.
