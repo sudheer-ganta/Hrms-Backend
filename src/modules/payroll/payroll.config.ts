@@ -59,6 +59,26 @@ export const PAYROLL_RULES = {
   weeklyOffWorkMultiplier: 2,
   holidayWorkMultiplier: 2,
   /**
+   * 2026.12 (user, 2026-12-09: "in ColorMyles there is no double"): people on these sites (the ColorMyles office) are paid
+   * Sunday / holiday work at 1x instead. Other sites (Budigere, Bidarahalli) keep the multipliers above.
+   */
+  offDayWorkOneXSites: ['office'] as readonly string[],
+  /**
+   * 2026.12 (user, 2026-12-09): the ColorMyles office has no weekday overtime after the shift, even when the OT tick is on.
+   * Only Sunday / holiday work is paid there. HR can still type OT hours by hand in the OT Calculator.
+   */
+  noWeekdayOtSites: ['office'] as readonly string[],
+  /**
+   * 2026.12 (user, 2026-12-09): on these sites a person absent for a WHOLE week (every working day Mon-Sat) is not paid that
+   * week's Sunday, nor a holiday inside it. One absent Saturday and one absent Monday do not trigger it.
+   */
+  unpaidSandwichOffSites: ['office'] as readonly string[],
+  /**
+   * 2026.12 (user, 2026-12-09): on the ColorMyles office site a day is full only with at least this many hours worked;
+   * fewer (but at least the shift's half-day minimum) is a half day. The "leaving after 4 PM" shortcut does not apply there.
+   */
+  fullDayHoursSites: { office: 7 } as Readonly<Record<string, number>>,
+  /**
    * Someone absent for this many days in a row immediately before a weekly off, who then works that weekly off, is NOT
    * paid the weekly-off rate (2x): the day is paid as a normal day, weeklyOffNormalDayMultiplier x the daily rate.
    * 2026.11-1 (user, 2026-11-20, from the October 2026 statement: Rukhsana / Ummadi paid 1x, Akhila 2x): 1 day, paid 1x.

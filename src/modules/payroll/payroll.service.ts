@@ -55,7 +55,7 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
   const monthDays = days.length;
   let presentDays = 0, halfDays = 0, absentDays = 0, leaveDays = 0, unpaidLeaveDays = 0, weeklyOffs = 0, holidayCount = 0;
   let missedPunchDays = 0, wfhDays = 0, onDutyDays = 0, elapsedDays = 0, lateArrivals = 0, notEmployedDays = 0;
-  let workMinutes = 0, otMinutes = 0, weeklyOffWorkAuto = 0, weeklyOffNormalAuto = 0, holidayWorkAuto = 0;
+  let unpaidOffDays = 0, workMinutes = 0, otMinutes = 0, weeklyOffWorkAuto = 0, weeklyOffNormalAuto = 0, holidayWorkAuto = 0;
 
   for (const d of days) {
     if (d.isFuture || !d.status) continue;
@@ -74,11 +74,17 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
       case 'LEAVE_PAID': leaveDays++; break;
       // An unpaid half-day leave loses half a day of pay, not the whole day.
       case 'LEAVE_UNPAID': unpaidLeaveDays += d.leaveFraction > 0 ? d.leaveFraction : 1; break;
-      case 'WEEKLY_OFF': weeklyOffs++; break;
-      case 'HOLIDAY': holidayCount++; break;
+      // An off day between two absences is not paid (ColorMyles office rule): one day of loss of pay, not counted as an off day.
+      case 'WEEKLY_OFF': if (d.unpaidOffDay) unpaidOffDays++; else weeklyOffs++; break;
+      case 'HOLIDAY': if (d.unpaidOffDay) unpaidOffDays++; else holidayCount++; break;
+    }
+    // A day HR marked WFH / On Duty on a weekly off or holiday is still that off day (paid by the salary); the work on it is the extra pay below.
+    if (d.status === 'WORK_FROM_HOME' || d.status === 'ON_DUTY') {
+      if (d.isHoliday) holidayCount++;
+      else if (d.isWeeklyOff) weeklyOffs++;
     }
     if (d.offDayWorkFraction > 0) {
-      if (d.status === 'HOLIDAY') holidayWorkAuto += d.offDayWorkFraction;
+      if (d.status === 'HOLIDAY' || d.isHoliday) holidayWorkAuto += d.offDayWorkFraction;
       // Worked right after absent day(s): paid as a normal day, not at the weekly-off rate (payroll.config.ts).
       else if (d.offDayWorkAsNormalDay) weeklyOffNormalAuto += d.offDayWorkFraction;
       else weeklyOffWorkAuto += d.offDayWorkFraction;
@@ -96,7 +102,7 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
     ? otMinutes / 60
     : 0;
 
-  const lopDays = absentDays + unpaidLeaveDays + halfDays * R.halfDayLopFraction;
+  const lopDays = absentDays + unpaidLeaveDays + unpaidOffDays + halfDays * R.halfDayLopFraction;
   const payableDays = Math.max(0, elapsedDays - notEmployedDays - lopDays);
 
   // ---- salary structure: ONE formula (employees/salary.ts) ----
@@ -130,9 +136,13 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
   const weeklyOffNormalDays = pick(adjustment?.weeklyOffNormalDays, weeklyOffNormalAuto);
   const holidayWorkDays = pick(adjustment?.holidayWorkDays, holidayWorkAuto);
   const offDayDaily = hasSalary ? otWageBase / R.otWageDivisorDays : 0;
-  const weeklyOffWorkEarnings = otEligible && hasSalary ? r2(offDayDaily * R.weeklyOffWorkMultiplier * weeklyOffWorkDays) : 0;
+  // ColorMyles-office staff are paid Sunday / holiday work at 1x; other sites keep the 2x rates.
+  const oneX = R.offDayWorkOneXSites.includes(String(profile.location ?? '').toLowerCase());
+  const weeklyOffMult = oneX ? 1 : R.weeklyOffWorkMultiplier;
+  const holidayMult = oneX ? 1 : R.holidayWorkMultiplier;
+  const weeklyOffWorkEarnings = otEligible && hasSalary ? r2(offDayDaily * weeklyOffMult * weeklyOffWorkDays) : 0;
   const weeklyOffNormalEarnings = otEligible && hasSalary ? r2(offDayDaily * R.weeklyOffNormalDayMultiplier * weeklyOffNormalDays) : 0;
-  const holidayWorkEarnings = otEligible && hasSalary ? r2(offDayDaily * R.holidayWorkMultiplier * holidayWorkDays) : 0;
+  const holidayWorkEarnings = otEligible && hasSalary ? r2(offDayDaily * holidayMult * holidayWorkDays) : 0;
   const offDayWorkEarnings = r2(weeklyOffWorkEarnings + weeklyOffNormalEarnings + holidayWorkEarnings);
   const offDayWorkOverridden = weeklyOffWorkDays !== weeklyOffWorkAuto || weeklyOffNormalDays !== weeklyOffNormalAuto || holidayWorkDays !== holidayWorkAuto;
 
@@ -205,9 +215,9 @@ export function computeEmployeePayroll({ profile: currentProfile, month, days, p
       earnings.push({ code: 'RECON', label: 'Salary structure adjustment', amount: r2(gross - componentSum) });
     }
     if (otEarnings > 0) earnings.push({ code: 'OT', label: 'Overtime', amount: otEarnings, note: `${r2(totalOtHours)}h @ ₹${r2(exactOtRate)}/h` });
-    if (weeklyOffWorkEarnings > 0) earnings.push({ code: 'WEEKLY_OFF_WORK', label: 'Weekly-off Working', amount: weeklyOffWorkEarnings, note: `${weeklyOffWorkDays} day(s) @ ${R.weeklyOffWorkMultiplier}x` });
+    if (weeklyOffWorkEarnings > 0) earnings.push({ code: 'WEEKLY_OFF_WORK', label: 'Weekly-off Working', amount: weeklyOffWorkEarnings, note: `${weeklyOffWorkDays} day(s) @ ${weeklyOffMult}x` });
     if (weeklyOffNormalEarnings > 0) earnings.push({ code: 'WEEKLY_OFF_NORMAL', label: 'Weekly-off Working (after absence)', amount: weeklyOffNormalEarnings, note: `${weeklyOffNormalDays} day(s) @ ${R.weeklyOffNormalDayMultiplier}x` });
-    if (holidayWorkEarnings > 0) earnings.push({ code: 'HOLIDAY_WORK', label: 'Paid-holiday Working', amount: holidayWorkEarnings, note: `${holidayWorkDays} day(s) @ ${R.holidayWorkMultiplier}x` });
+    if (holidayWorkEarnings > 0) earnings.push({ code: 'HOLIDAY_WORK', label: 'Paid-holiday Working', amount: holidayWorkEarnings, note: `${holidayWorkDays} day(s) @ ${holidayMult}x` });
     if (attendanceBonus > 0) earnings.push({ code: 'ATTN_BONUS', label: 'Other / Attendance Bonus', amount: attendanceBonus });
     if (incrementAmount > 0) earnings.push({ code: 'INCREMENT', label: 'Increments / Reimbursements', amount: incrementAmount });
     const notAccrued = gross - accruedEarnings;

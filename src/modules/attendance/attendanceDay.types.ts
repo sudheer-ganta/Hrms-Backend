@@ -30,6 +30,8 @@ export interface AttendanceDayDTO {
   offDayWorkFraction: number;
   /** Weekly off worked right after consecutive absent days: counted as a normal day, no weekly-off pay. */
   offDayWorkAsNormalDay: boolean;
+  /** Weekly off not paid: absent the working day before and after it (ColorMyles office). */
+  unpaidOffDay: boolean;
   policyVersion: number;
   vendorStatus: string | null;
   origins: AttendanceOrigin[];

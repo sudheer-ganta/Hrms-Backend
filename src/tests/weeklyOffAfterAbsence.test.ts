@@ -1,4 +1,5 @@
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'x'.repeat(48);
+import { PAYROLL_RULES } from '../modules/payroll/payroll.config.js';
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveDay, applyAbsenceBeforeWeeklyOff, DayFacts, ResolvedDay } from '../modules/attendance/attendanceResolver.js';
@@ -98,12 +99,12 @@ describe('payroll: the same Sunday is paid 1x after an absence, 2x otherwise', (
     assert.equal(afterAbsence.weeklyOffNormalAutoDays, 1);
     assert.equal(saturdayWorked.weeklyOffWorkAutoDays, 1);
     assert.equal(saturdayWorked.weeklyOffNormalAutoDays, 0);
-    assert.ok(Math.abs(saturdayWorked.weeklyOffWorkEarnings - 2 * afterAbsence.weeklyOffNormalEarnings!) < 0.02, '2x is twice the 1x pay');
+    assert.ok(Math.abs(saturdayWorked.weeklyOffWorkEarnings - (PAYROLL_RULES.weeklyOffWorkMultiplier / PAYROLL_RULES.weeklyOffNormalDayMultiplier) * afterAbsence.weeklyOffNormalEarnings!) < 0.02, 'weekly-off rate vs the normal-day rate');
   });
 
   test('HR can type 1x days, and they are priced at 1x', () => {
     const typed = computeEmployeePayroll({ profile, month: '2026-11', days: month(weekdays), policy: AUTO, adjustment: { weeklyOffWorkDays: 1, weeklyOffNormalDays: 1 } });
-    assert.ok(Math.abs(typed.weeklyOffWorkEarnings - 2 * typed.weeklyOffNormalEarnings!) < 0.02);
+    assert.ok(Math.abs(typed.weeklyOffWorkEarnings - (PAYROLL_RULES.weeklyOffWorkMultiplier / PAYROLL_RULES.weeklyOffNormalDayMultiplier) * typed.weeklyOffNormalEarnings!) < 0.02);
     assert.equal(typed.offDayWorkOverridden, true);
   });
 });

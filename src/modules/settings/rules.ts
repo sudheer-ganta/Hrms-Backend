@@ -97,10 +97,10 @@ export function buildRules(policy: HRMSPolicySettings): RulesDocument {
         { title: 'Weekly off', detail: `${offDays}. These days are paid as part of the monthly salary.` },
         { title: 'Company holidays', detail: `${paidHolidays} paid holiday(s) are saved for the year. A holiday marked unpaid or optional is a normal working day.` },
         { title: 'Working on a weekly off', detail: weeklyAuto
-            ? `Counted automatically from the punches: a full day counts 1 day and a half day counts 0.5. Paid at ${R.weeklyOffWorkMultiplier} times the daily pay, on top of the salary. Only for people who have overtime switched on.`
+            ? `Counted automatically from the punches: a full day counts 1 day and a half day counts 0.5. Paid at ${R.weeklyOffWorkMultiplier} times the daily pay, on top of the salary (1 time for people on the ColorMyles office site). Only for people who have overtime switched on.`
             : 'You type the days worked on the Overtime Pay screen each month. Paid at the weekly off rate, only for people who have overtime switched on.' },
         { title: 'Working on a paid holiday', detail: holidayAuto
-            ? `Counted automatically from the punches (full day 1, half day 0.5) and paid at ${R.holidayWorkMultiplier} times the daily pay.`
+            ? `Counted automatically from the punches (full day 1, half day 0.5) and paid at ${R.holidayWorkMultiplier} times the daily pay (1 time for people on the ColorMyles office site).`
             : `You type the days worked on the Overtime Pay screen each month. Paid at ${R.holidayWorkMultiplier} times the daily pay.` },
         { title: days > 0 ? `Absent ${days === 1 ? 'the day' : `${days} days in a row`} before, then works the weekly off` : 'Absent days before a weekly off', detail: days > 0
             ? `If a person was absent on ${days === 1 ? 'the working day' : `each of the ${days} days`} just before a weekly off and then comes to work on that weekly off, it is paid as a normal working day: ${R.weeklyOffNormalDayMultiplier} times the daily pay, not ${R.weeklyOffWorkMultiplier} times. A leave, a holiday or another weekly off in between stops this (only real absences count). It happens by itself for punched Sundays. You can also type these days on the Overtime Pay screen in the "Sun 1x" box.`

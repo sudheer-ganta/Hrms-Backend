@@ -3,7 +3,7 @@ import { AttendanceModel } from './attendance.model.js';
 import { InOutModel } from './inOut.model.js';
 import { AttendanceDayModel } from './attendanceDay.model.js';
 import { AttendanceAdjustmentModel } from './attendanceAdjustment.model.js';
-import { resolveDay, applyAbsenceBeforeWeeklyOff, ResolvedDay, DayFacts, ActiveAdjustment } from './attendanceResolver.js';
+import { resolveDay, applyAbsenceBeforeWeeklyOff, markUnpaidWeeklyOffs, ResolvedDay, DayFacts, ActiveAdjustment } from './attendanceResolver.js';
 import { PAYROLL_RULES } from '../payroll/payroll.config.js';
 import { AttendanceOrigin, isLop, isOffDay, isPresentLike } from './attendanceStatus.js';
 import { AttendanceDayDTO, AttendanceSummary, TimesheetEmployee } from './attendanceDay.types.js';
@@ -247,6 +247,7 @@ class AttendanceDayService {
       holidayName: r.holidayName,
       offDayWorkFraction: r.offDayWorkFraction,
       offDayWorkAsNormalDay: r.offDayWorkAsNormalDay,
+      unpaidOffDay: r.unpaidOffDay,
       policyVersion: r.policyVersion,
       vendorStatus: r.vendorStatus,
       origins: (doc?.origins || []) as AttendanceOrigin[],
@@ -284,7 +285,7 @@ class AttendanceDayService {
       filter.includeInactive || filter.employeeCode ? Promise.resolve(new Set<string>()) : employeeMasterService.getInactiveCodes(),
     ]);
     const nameOf = new Map(profiles.map((p) => [p.empCode, p.name]));
-    const rulesOf = new Map(profiles.map((p) => [p.empCode, { shiftName: p.shiftName, otEligible: p.otEligible !== false }]));
+    const rulesOf = new Map(profiles.map((p) => [p.empCode, { shiftName: p.shiftName, otEligible: p.otEligible !== false && !PAYROLL_RULES.noWeekdayOtSites.includes(String(p.location ?? '').toLowerCase()), fullDayMinutes: PAYROLL_RULES.fullDayHoursSites[String(p.location ?? '').toLowerCase()] ? PAYROLL_RULES.fullDayHoursSites[String(p.location ?? '').toLowerCase()] * 60 : undefined }]));
     const adjustments = await this.loadAdjustments(docs);
     const companyByCode = new Map(profiles.map((p) => [p.empCode, companyOf(p)]));
     const needle = filter.search?.trim().toLowerCase();
@@ -314,10 +315,10 @@ class AttendanceDayService {
     adjustments: Map<string, ActiveAdjustment>,
     policy: HRMSPolicySettings,
     today: string,
-    rulesOf: Map<string, { shiftName?: string | null; otEligible?: boolean }>
+    rulesOf: Map<string, { shiftName?: string | null; otEligible?: boolean; fullDayMinutes?: number }>
   ): Promise<void> {
     const need = PAYROLL_RULES.weeklyOffWorkAfterAbsentDays;
-    const candidates = need > 0 ? entries.filter((e) => e.resolved.status === 'WEEKLY_OFF' && e.resolved.offDayWorkFraction > 0) : [];
+    const candidates = need > 0 ? entries.filter((e) => (e.resolved.status === 'WEEKLY_OFF' || (e.resolved.isWeeklyOff && !e.resolved.isHoliday)) && e.resolved.offDayWorkFraction > 0) : [];
     if (!candidates.length) return;
 
     const have = new Map<string, any>(known.map((d) => [`${d.employeeCode}|${d.businessDate}`, d]));
@@ -388,10 +389,14 @@ class AttendanceDayService {
     requireDb();
     // A weekly off worked after absent days is judged by the days BEFORE it, which may fall in the previous month:
     // read and resolve a few days of lookback, apply the rule, then hand back only the days asked for.
-    const lookback = Math.max(0, PAYROLL_RULES.weeklyOffWorkAfterAbsentDays);
+    // 6 days of lookback also let a Sunday see its whole Monday-Saturday week (the unpaid-off-day rule).
+    const lookback = Math.max(6, PAYROLL_RULES.weeklyOffWorkAfterAbsentDays);
     const lookFrom = lookback ? addDays(from, -lookback) : from;
-    const dates = datesBetween(lookFrom, to);
-    const q: any = { businessDate: { $gte: lookFrom, $lte: to } };
+    // A holiday inside an absent week is judged by the days after it too (up to that Saturday): look a few days ahead.
+    const LOOKAHEAD = 4;
+    const lookTo = addDays(to, LOOKAHEAD);
+    const dates = datesBetween(lookFrom, lookTo);
+    const q: any = { businessDate: { $gte: lookFrom, $lte: lookTo } };
     if (employeeCodes !== 'ALL') q.employeeCode = { $in: employeeCodes.map(normalizeEmpCode) };
     const docs = (await AttendanceDayModel.find(q).lean()) as any[];
     const adjustments = await this.loadAdjustments(docs);
@@ -410,9 +415,12 @@ class AttendanceDayService {
       const rules = rulesOf.get(code);
       const days = dates.map((date) => {
         const doc = mine?.get(date);
-        return resolveDay(date, doc ? this.toFacts(doc, adjustments) : undefined, { policy, today, shiftName: rules?.shiftName, otEligible: rules?.otEligible });
+        return resolveDay(date, doc ? this.toFacts(doc, adjustments) : undefined, { policy, today, shiftName: rules?.shiftName, otEligible: rules?.otEligible, fullDayMinutes: rules?.fullDayMinutes });
       });
-      resolved.set(code, applyAbsenceBeforeWeeklyOff(days).slice(dates.length - datesBetween(from, to).length));
+      const judged = applyAbsenceBeforeWeeklyOff(days);
+      const marked = rules?.unpaidSandwichOff ? markUnpaidWeeklyOffs(judged) : judged;
+      const start = datesBetween(lookFrom, from).length - 1;
+      resolved.set(code, marked.slice(start, start + datesBetween(from, to).length));
     }
     return { resolved, docs: docIndex };
   }
@@ -488,7 +496,7 @@ class AttendanceDayService {
     const doc = (await AttendanceDayModel.findOne({ employeeCode: code, businessDate }).lean()) as any;
     const adjustments = doc ? await this.loadAdjustments([doc]) : new Map<string, ActiveAdjustment>();
     const rules = (await employeeMasterService.getDayRules([code])).get(code);
-    const day = resolveDay(businessDate, doc ? this.toFacts(doc, adjustments) : undefined, { policy: policyService.getSettings(), today: istToday(), shiftName: rules?.shiftName, otEligible: rules?.otEligible });
+    const day = resolveDay(businessDate, doc ? this.toFacts(doc, adjustments) : undefined, { policy: policyService.getSettings(), today: istToday(), shiftName: rules?.shiftName, otEligible: rules?.otEligible, fullDayMinutes: rules?.fullDayMinutes });
     return { day, doc };
   }
 

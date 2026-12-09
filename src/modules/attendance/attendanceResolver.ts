@@ -43,6 +43,8 @@ export interface ResolveContext {
   shiftName?: string | null;
   /** Overtime switched on for this employee (the OT tick on their profile). Off = no overtime minutes at all. */
   otEligible?: boolean;
+  /** Hours-based full day for this employee's site (minutes). When set, it replaces the shift's full-day threshold and the early-checkout shortcut. */
+  fullDayMinutes?: number;
 }
 
 export type ResolutionSource = 'POLICY' | 'ADJUSTMENT' | 'VENDOR' | 'PUNCHES' | 'NONE';
@@ -71,6 +73,8 @@ export interface ResolvedDay {
   offDayWorkFraction: number;
   /** A weekly off that was worked right after consecutive absent days: counted as a normal working day, no weekly-off pay. */
   offDayWorkAsNormalDay: boolean;
+  /** A weekly off or holiday that is not paid because the person was absent the working day before and after it (see markUnpaidWeeklyOffs). */
+  unpaidOffDay: boolean;
   /** Version of the policy this verdict was computed under. */
   policyVersion: number;
   vendorStatus: string | null;
@@ -111,7 +115,10 @@ export const classifyWork = (
 
 export function resolveDay(businessDate: string, facts: DayFacts | undefined, ctx: ResolveContext): ResolvedDay {
   const { today } = ctx;
-  const policy = policyForShift(ctx.policy, ctx.shiftName);
+  const shiftPolicy = policyForShift(ctx.policy, ctx.shiftName);
+  const policy = ctx.fullDayMinutes
+    ? { ...shiftPolicy, shift: { ...shiftPolicy.shift, fullDayThresholdMinutes: ctx.fullDayMinutes, minCheckoutForFullDay: '' } }
+    : shiftPolicy;
   const f = facts || {};
   const standard = standardDayMinutes(policy);
   const holiday = policy.holidays.find((h) => h.date === businessDate);
@@ -134,6 +141,7 @@ export function resolveDay(businessDate: string, facts: DayFacts | undefined, ct
     holidayName: holiday?.name ?? null,
     offDayWorkFraction: 0,
     offDayWorkAsNormalDay: false,
+    unpaidOffDay: false,
     policyVersion: policy.version,
     vendorStatus: f.vendorStatus || null,
     source: 'NONE',
@@ -174,12 +182,21 @@ export function resolveDay(businessDate: string, facts: DayFacts | undefined, ct
       const w = durationMinutes(inT, outT);
       return done({ ...common, status: 'PRESENT', firstIn: inT, lastOut: outT, workMinutes: w, creditedWorkMinutes: w });
     }
-    const w = measured > 0 ? measured : standard;
+    // WFH / On Duty: HR may enter the check-in and check-out; they then replace the punches.
+    const hasTimes = !!adj.inTime && !!adj.outTime;
+    const manualMinutes = hasTimes ? durationMinutes(adj.inTime!, adj.outTime!) : 0;
+    const w = manualMinutes > 0 ? manualMinutes : measured > 0 ? measured : standard;
+    const onOffDay = isHolidayDate(businessDate, policy) || isWeeklyOffDate(businessDate, policy);
+    const offDayVerdict = onOffDay ? classifyWork(w, hasTimes ? adj.outTime : f.lastOut, policy) : 'ABSENT';
+    const offDayFraction = offDayVerdict === 'PRESENT' ? 1 : offDayVerdict === 'HALF_DAY' ? 0.5 : 0;
     return done({
       ...common,
       status: adj.kind === 'WORK_FROM_HOME' ? 'WORK_FROM_HOME' : 'ON_DUTY',
+      ...(hasTimes ? { firstIn: adj.inTime, lastOut: adj.outTime } : {}),
       workMinutes: w,
       creditedWorkMinutes: w,
+      // HR marked work on a weekly off / holiday: it earns the off-day work pay (full or half by the hours worked).
+      offDayWorkFraction: offDayFraction,
     });
   }
 
@@ -253,8 +270,37 @@ export function resolveDay(businessDate: string, facts: DayFacts | undefined, ct
 export function applyAbsenceBeforeWeeklyOff(days: ResolvedDay[], requiredAbsentDays: number = PAYROLL_RULES.weeklyOffWorkAfterAbsentDays): ResolvedDay[] {
   if (requiredAbsentDays <= 0) return days;
   return days.map((d, i) => {
-    if (d.status !== 'WEEKLY_OFF' || d.offDayWorkFraction <= 0 || i < requiredAbsentDays) return d;
+    if (!(d.status === 'WEEKLY_OFF' || (d.isWeeklyOff && !d.isHoliday)) || d.offDayWorkFraction <= 0 || i < requiredAbsentDays) return d;
     for (let k = 1; k <= requiredAbsentDays; k++) if (days[i - k].status !== 'ABSENT') return d;
     return { ...d, offDayWorkAsNormalDay: true };
+  });
+}
+
+/** Minimum working days in a week (Mon-Sat, holidays left out) that must ALL be absent for the week to count as a full absent week. */
+export const FULL_ABSENT_WEEK_MIN_DAYS = 5;
+
+/**
+ * Business rule (ColorMyles office): when a person is absent for the WHOLE week (every working day Monday to Saturday,
+ * at least FULL_ABSENT_WEEK_MIN_DAYS of them, each ABSENT or unpaid leave), the Sunday that ends that week is unpaid, and so
+ * is any paid holiday inside it. One absent Saturday and one absent Monday around a Sunday do not count: the whole week must be
+ * absent. An off day that was worked is never flagged. Flagged days are `unpaidOffDay`: payroll takes one day of loss of
+ * pay for each. `days` must be consecutive calendar days; callers add 6 days of lookback and a few days of lookahead, and a
+ * week that is not fully inside the list is never flagged.
+ */
+export function markUnpaidWeeklyOffs(days: ResolvedDay[]): ResolvedDay[] {
+  const absent = (d: ResolvedDay) => d.status === 'ABSENT' || d.status === 'LEAVE_UNPAID';
+  const off = (d: ResolvedDay) => d.status === 'WEEKLY_OFF' || d.status === 'HOLIDAY';
+  const dow = (date: string) => new Date(`${date}T00:00:00Z`).getUTCDay(); // 0 = Sunday
+  const fullyAbsentWeek = (i: number): boolean => {
+    const wd = dow(days[i].businessDate);
+    const monday = i - (wd === 0 ? 6 : wd - 1);
+    const saturday = monday + 5;
+    if (monday < 0 || saturday >= days.length) return false;
+    const working = days.slice(monday, saturday + 1).filter((d) => !off(d));
+    return working.length >= FULL_ABSENT_WEEK_MIN_DAYS && working.every(absent);
+  };
+  return days.map((d, i) => {
+    if (!off(d) || d.offDayWorkFraction > 0 || !fullyAbsentWeek(i)) return d;
+    return { ...d, unpaidOffDay: true, statusLabel: d.status === 'HOLIDAY' ? 'Holiday (unpaid)' : 'Weekly Off (unpaid)' };
   });
 }

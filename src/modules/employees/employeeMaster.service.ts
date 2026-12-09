@@ -1,3 +1,4 @@
+import { PAYROLL_RULES } from '../payroll/payroll.config.js';
 import { EmployeeModel } from './employeeMaster.model.js';
 import {
   EmployeeProfile, EMPLOYEE_STATUSES, EMPLOYEE_COMPANIES, PERSONAL_FIELDS, EMPLOYMENT_FIELDS, SALARY_FIELDS, BANK_FIELDS, SALARY_EFFECTIVE_FIELD,
@@ -137,6 +138,12 @@ export async function validateProfileInput(input: unknown): Promise<Record<strin
   return out;
 }
 
+/** Full-day hours for the employee's site, in minutes (PAYROLL_RULES.fullDayHoursSites), or undefined to use the shift's own rule. */
+const fullDayMinutesFor = (location?: string): number | undefined => {
+  const h = PAYROLL_RULES.fullDayHoursSites[String(location ?? '').toLowerCase()];
+  return h ? Math.round(h * 60) : undefined;
+};
+
 class EmployeeMasterService {
   private inactiveCache: { codes: Set<string>; expiresAt: number } | null = null;
   private profilesCache: { rows: EmployeeProfile[]; expiresAt: number } | null = null;
@@ -158,7 +165,7 @@ class EmployeeMasterService {
    * What attendance needs to know about each employee: their shift (blank = the default shift) and whether
    * overtime is switched on for them. One cheap query; "ALL" reads everyone.
    */
-  public async getDayRules(codes: string[] | 'ALL'): Promise<Map<string, { shiftName?: string; otEligible: boolean }>> {
+  public async getDayRules(codes: string[] | 'ALL'): Promise<Map<string, { shiftName?: string; otEligible: boolean; unpaidSandwichOff: boolean; fullDayMinutes?: number }>> {
     requireDb();
     // Served from the shared in-memory list (see getAllProfiles): a month view used to read every employee a second time here.
     const profiles = await this.getAllProfiles();
@@ -166,7 +173,7 @@ class EmployeeMasterService {
     return new Map(
       profiles
         .filter((p) => !wanted || wanted.has(p.empCode))
-        .map((p) => [p.empCode, { shiftName: p.shiftName ? String(p.shiftName) : undefined, otEligible: p.otEligible !== false }])
+        .map((p) => [p.empCode, { shiftName: p.shiftName ? String(p.shiftName) : undefined, otEligible: p.otEligible !== false && !PAYROLL_RULES.noWeekdayOtSites.includes(String(p.location ?? '').toLowerCase()), unpaidSandwichOff: PAYROLL_RULES.unpaidSandwichOffSites.includes(String(p.location ?? '').toLowerCase()), fullDayMinutes: fullDayMinutesFor(p.location) }])
     );
   }
 
