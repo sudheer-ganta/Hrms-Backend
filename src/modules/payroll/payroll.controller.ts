@@ -8,14 +8,40 @@ import { handle } from '../../utils/apiError.js';
 import { optionalMonth, requireMonth, requireObject, optionalString } from '../../utils/validate.js';
 import { isValidEmpCode, normalizeEmpCode } from '../../utils/empCode.js';
 import { ApiError } from '../../utils/apiError.js';
+import { payslipActivationService } from './payslipActivation.service.js';
+import { istToday } from '../../utils/istTime.js';
 
 const actor = (req: AuthRequest) => req.user?.name || req.user?.email || 'Unknown';
 
 export class PayrollController {
   public getEmployeePayroll = handle(async (req: AuthRequest, res: Response) => {
     const month = optionalMonth(req.query.month);
+    // An employee sees the current month (earnings so far) and the months HR has activated for them: nothing else.
+    if (req.user?.role === 'EMPLOYEE') {
+      const wanted = month ?? istToday().slice(0, 7);
+      if (wanted !== istToday().slice(0, 7) && !(await payslipActivationService.isActive(String(req.params.empCode), wanted))) {
+        throw ApiError.forbidden(`Your payslip for ${wanted} has not been released yet.`);
+      }
+    }
     const summary = await payrollService.calculateEmployeePayroll(String(req.params.empCode), month);
     res.json({ success: true, data: summary });
+  });
+
+  /** The months HR has released to this employee (employees: only their own). */
+  public getPayslipActivation = handle(async (req: AuthRequest, res: Response) => {
+    res.json({ success: true, data: { months: await payslipActivationService.activeMonths(String(req.params.empCode)) } });
+  });
+
+  public setPayslipActivation = handle(async (req: AuthRequest, res: Response) => {
+    const body = requireObject(req.body);
+    const active = body.active !== false; // { active: false } hides the month again
+    if (!isValidEmpCode(body.empCode)) throw ApiError.validation('A valid empCode is required.', [{ field: 'empCode', issue: 'Invalid' }]);
+    const month = requireMonth(body.month, 'month');
+    const code = normalizeEmpCode(body.empCode);
+    if (active) await payslipActivationService.activate(code, month, actor(req));
+    else await payslipActivationService.deactivate(code, month);
+    await auditService.record({ action: 'ACTION', entity: 'payslips', entityLabel: code, summary: `Payslip for ${month} ${active ? 'activated for' : 'hidden from'} the employee (${code})` });
+    res.json({ success: true, data: { empCode: code, month, active } });
   });
 
   public getAllPayroll = handle(async (req: AuthRequest, res: Response) => {

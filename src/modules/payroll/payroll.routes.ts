@@ -8,8 +8,11 @@ const router = Router();
 // EMPLOYEE_SELF: an employee sees only their own payroll
 router.get('/employee/:empCode', ...access.EMPLOYEE_SELF, payrollController.getEmployeePayroll);
 
+router.get('/payslip-activation/:empCode', ...access.EMPLOYEE_SELF, payrollController.getPayslipActivation);
+
 // HR_OR_ABOVE: company payroll, adjustments, payslip emails, month close
 router.get('/all', ...access.HR_OR_ABOVE, payrollController.getAllPayroll);
+router.post('/payslip-activation', ...access.HR_OR_ABOVE, payrollController.setPayslipActivation);
 router.post('/send-payslip', ...access.HR_OR_ABOVE, payrollController.sendPayslip);
 
 router.post('/preview/:month', ...access.HR_OR_ABOVE, payrollController.previewPayroll);

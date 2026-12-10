@@ -545,6 +545,8 @@ describe('HRMS end-to-end (real app, real MongoDB)', { skip: SKIP }, () => {
       assert.ok(snap.policyVersion >= 1);
       assert.equal(snap.employeeCount, before.length);
       assert.equal((await h.call('POST', `/payroll/runs/${SEPT}/close`, { token: t().founder })).status, 409, 'already closed');
+      // HR releases September's payslip to E001: employees see only released months (and the current one).
+      ok(await h.call('POST', '/payroll/payslip-activation', { token: t().founder, body: { empCode: 'E001', month: SEPT } }));
       const closed = (await h.call('GET', `/payroll/all?month=${SEPT}`, { token: t().founder })).body.data;
       assert.ok(closed.every((p: any) => p.payrollStatus === 'CLOSED' && p.isProvisional === false && p.snapshotVersion === 1));
       assert.deepEqual(closed.map((p: any) => [p.empCode, p.netPayable]), before.map((p: any) => [p.empCode, p.netPayable]));
