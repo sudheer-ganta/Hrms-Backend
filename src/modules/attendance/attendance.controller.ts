@@ -16,6 +16,8 @@ import { employeeMasterService } from '../employees/employeeMaster.service.js';
 import { policyService } from '../settings/policy.service.js';
 import { istToday } from '../../utils/istTime.js';
 import { AttendanceDayDTO } from './attendanceDay.types.js';
+import { requestsService } from '../requests/requests.service.js';
+import { LEAVE_TYPES, LeaveType } from '../requests/requests.types.js';
 
 
 const parseEmp = (v: unknown): string | undefined => {
@@ -210,15 +212,43 @@ export class AttendanceController {
 
     await payrollRunService.assertDatesOpen([date], 'Creating attendance adjustment');
 
-    const requestId = `adj_hr_${Date.now()}`;
+    const requestId = `adj_hr_${Date.now()}_${code}`;
     const approvedBy = req.user?.name || req.user?.email || 'HR';
     const approvedAt = new Date();
 
-    // Revoke any existing active adjustment for this employee-day
+    // Leave: unpaid if asked, otherwise a paid type (casual by default) that draws from the employee's balance.
+    let leaveType: string | undefined = typeof body.leaveType === 'string' ? body.leaveType : undefined;
+    let paid = body.paid !== false;
+    if (kind === 'LEAVE') {
+      leaveType = paid ? (body.leaveType ? requireEnum(body.leaveType, LEAVE_TYPES, 'leaveType') : 'CASUAL_LEAVE') : 'UNPAID_LEAVE';
+      if (leaveType === 'UNPAID_LEAVE') paid = false;
+    }
+    const fraction = body.fraction === 0.5 ? 0.5 : 1;
+
+    // Revoke any existing active adjustment for this employee-day (and the leave request behind it, if admin-made)
+    const superseded = await AttendanceAdjustmentModel.find({ employeeCode: code, businessDate: date, status: 'ACTIVE' }).lean();
     await AttendanceAdjustmentModel.updateMany(
       { employeeCode: code, businessDate: date, status: 'ACTIVE' },
       { $set: { status: 'REVOKED', revokedBy: approvedBy, revokedAt: approvedAt, revokeReason: 'Superseded by new adjustment' } }
     );
+    await requestsService.voidAdminLeaves(superseded.map((s: any) => String(s.requestId)), approvedBy, 'Superseded by new adjustment');
+
+    // Same rule as when the employee applies: paid leave while they have balance, unpaid once it runs out.
+    let leaveNote = '';
+    if (kind === 'LEAVE' && paid) {
+      const bal = await requestsService.getLeaveBalance(code, Number(date.slice(0, 4)));
+      if (bal.available < fraction) {
+        leaveType = 'UNPAID_LEAVE';
+        paid = false;
+        leaveNote = ` No leave balance left (${bal.available} day(s)), so it is unpaid leave.`;
+      } else {
+        leaveNote = ` Paid leave, ${bal.available - fraction} day(s) left.`;
+      }
+    }
+
+    if (kind === 'LEAVE') {
+      await requestsService.recordAdminLeave({ requestId, empCode: code, date, leaveType: leaveType as LeaveType, halfDay: fraction === 0.5, reason: reason.trim(), actor: approvedBy });
+    }
 
     await AttendanceAdjustmentModel.create({
       employeeCode: code,
@@ -227,9 +257,9 @@ export class AttendanceController {
       requestId,
       inTime: optionalTime(body.inTime, 'inTime'),
       outTime: optionalTime(body.outTime, 'outTime'),
-      leaveType: body.leaveType,
-      paid: body.paid !== false,
-      fraction: body.fraction === 0.5 ? 0.5 : 1,
+      leaveType,
+      paid,
+      fraction,
       status: 'ACTIVE',
       reason: reason.trim(),
       approvedBy,
@@ -238,7 +268,7 @@ export class AttendanceController {
 
     await attendanceDayService.recompute(code, date);
     const resolved = await attendanceDayService.resolveOne(code, date);
-    res.json({ success: true, data: resolved.day, message: `Day ${date} adjusted to ${kind}.` });
+    res.json({ success: true, data: resolved.day, message: `Day ${date} adjusted to ${kind}.${leaveNote}` });
   });
 
   /**
@@ -265,6 +295,7 @@ export class AttendanceController {
       adj.revokedAt = revokedAt;
       adj.revokeReason = reason.trim();
       await adj.save();
+      await requestsService.voidAdminLeaves([adj.requestId], revokedBy, reason.trim());
 
       await attendanceDayService.recompute(adj.employeeCode, adj.businessDate);
       const resolved = await attendanceDayService.resolveOne(adj.employeeCode, adj.businessDate);
@@ -273,10 +304,12 @@ export class AttendanceController {
 
     if (code && date) {
       await payrollRunService.assertDatesOpen([date], 'Revoking attendance adjustment');
+      const active = await AttendanceAdjustmentModel.find({ employeeCode: code, businessDate: date, status: 'ACTIVE' }).lean();
       await AttendanceAdjustmentModel.updateMany(
         { employeeCode: code, businessDate: date, status: 'ACTIVE' },
         { $set: { status: 'REVOKED', revokedBy, revokedAt, revokeReason: reason.trim() } }
       );
+      await requestsService.voidAdminLeaves(active.map((s: any) => String(s.requestId)), revokedBy, reason.trim());
       await attendanceDayService.recompute(code, date);
       const resolved = await attendanceDayService.resolveOne(code, date);
       return res.json({ success: true, data: resolved.day, message: `Adjustment revoked for ${date}.` });

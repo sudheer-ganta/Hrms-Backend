@@ -262,6 +262,43 @@ export class RequestsService {
     return revoked;
   }
 
+  // ------------------------------------------------- leave marked by an admin
+
+  /**
+   * Leave marked straight on the attendance sheet by an admin is recorded as an already-applied leave request
+   * (same id as its adjustment), so it counts against the employee's balance and shows in their portal.
+   * Idempotent: re-running for the same id changes nothing.
+   */
+  public async recordAdminLeave(a: { requestId: string; empCode: string; date: string; leaveType: LeaveType; halfDay: boolean; reason: string; actor: string }): Promise<void> {
+    requireDb();
+    const empCode = normalizeEmpCode(a.empCode);
+    const profile = await employeeMasterService.findProfile(empCode);
+    const now = new Date().toISOString();
+    await RequestModel.updateOne(
+      { id: a.requestId },
+      {
+        $setOnInsert: {
+          id: a.requestId, empCode, empName: profile?.name ?? empCode, requestType: 'LEAVE', date: a.date,
+          ...(a.halfDay ? { halfDay: true } : {}),
+          days: a.halfDay ? 0.5 : 1, leaveYear: Number(a.date.slice(0, 4)), leaveType: a.leaveType,
+          reason: a.reason, status: 'APPLIED', createdAt: now, reviewedBy: a.actor, reviewedAt: now, appliedAt: now,
+          reviewComment: 'Marked by admin on the attendance sheet',
+        },
+      },
+      { upsert: true }
+    );
+  }
+
+  /** Cancels the leave requests behind admin-marked adjustments that are being revoked or replaced. */
+  public async voidAdminLeaves(requestIds: string[], actor: string, reason: string): Promise<void> {
+    const ids = requestIds.filter((id) => id.startsWith('adj_hr_'));
+    if (!ids.length) return;
+    await RequestModel.updateMany(
+      { id: { $in: ids }, status: { $in: EFFECTIVE_STATUSES } },
+      { $set: { status: 'REVOKED', revokedBy: actor, revokedAt: new Date().toISOString(), revokeReason: reason } }
+    );
+  }
+
   // ---------------------------------------------------------------- balance
 
   /**

@@ -10,6 +10,7 @@
     "dev": "tsx watch src/server.ts",
     "test": "tsx --test --test-concurrency=1 \"src/tests/*.test.ts\"",
     "typecheck": "tsc --noEmit",
+    "backfill:admin-leave": "tsx src/scripts/backfill_admin_leave_requests.ts",
     "migrate:canonical": "tsx src/scripts/migrate_canonical.ts",
     "clean:data": "tsx src/scripts/clean_reset_data.ts",
     "reset-password": "tsx src/scripts/reset_password.ts",

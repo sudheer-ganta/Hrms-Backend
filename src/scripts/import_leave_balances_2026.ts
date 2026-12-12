@@ -20,9 +20,11 @@ const YEAR = 2026;
 
 // Sheet "Bhattarahalli" (code -> balance), entered from the screenshot.
 const BHATTARAHALLI: Record<string, number> = {
-  '23': 5, '26': 1, '47': 1, '55': 2, '61': 2, '62': 2, '66': 1, '69': 3, '88': 2, '110': 4,
-  '113': 1, '114': 1, '117': 1, '118': 1, '121': 3, '122': 5, '123': 2, '124': 2, '126': 1.5, '128': 2,
-  '129': 2, '130': 2, '131': 1, '132': 3, '134': 1, '135': 2, '136': 1, '125': 0, // 133 Ramesh is not in the system and had 0 anyway
+  // Updated sheet (Balance column, end of November 2026, includes leave the admin marked in November).
+  '23': 5, '26': 1, '47': 1, '55': 1, '61': 1, '62': 2, '66': 0, '69': 3, '88': 1, '110': 1,
+  '113': 1, '114': 1, '117': 1, '118': 1, '121': 3, '122': 4, '123': 1.5, '124': 1, '126': 1, '128': 1,
+  '130': 2, '131': 1, '132': 3, '134': 1, '135': 1, '136': 1, '137': 1, '138': 1,
+  '129': 2, '125': 0, // not in the updated sheet: unchanged. 133 Ramesh is not in the system and had 0 anyway
   '0022': 2, // sheet code 4054 Musarap Husen ("joined to color myles") is code 0022 in the system
   '191': 5,  // sheet row "Md Muzair Ahmed" (no code) is code 191 in the system
 };
