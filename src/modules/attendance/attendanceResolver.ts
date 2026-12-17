@@ -12,7 +12,8 @@ import { PAYROLL_RULES } from '../payroll/payroll.config.js';
  * It is a pure function: facts + policy in, verdict out. No database, no clock.
  */
 
-export type AdjustmentKind = 'MISSED_PUNCH' | 'LEAVE' | 'WORK_FROM_HOME' | 'ON_DUTY';
+/** UNPAID_OFF = HR cancelled the pay of a weekly off / holiday ('Cancel pay'): that day costs one day of loss of pay. */
+export type AdjustmentKind = 'MISSED_PUNCH' | 'LEAVE' | 'WORK_FROM_HOME' | 'ON_DUTY' | 'UNPAID_OFF';
 
 export interface ActiveAdjustment {
   id: string;
@@ -166,7 +167,8 @@ export function resolveDay(businessDate: string, facts: DayFacts | undefined, ct
 
   // 1. Approved adjustments (regularization / leave / WFH / on-duty) override measured and calendar data.
   const adj = (f.adjustments || [])[0];
-  if (adj) {
+  // UNPAID_OFF is not a work/leave adjustment: it only flags an off day as unpaid, handled with the off days below.
+  if (adj && adj.kind !== 'UNPAID_OFF') {
     const common = { adjustmentId: adj.id, requestId: adj.requestId, source: 'ADJUSTMENT' as const };
     if (adj.kind === 'LEAVE') {
       const fraction = adj.fraction === 0.5 ? 0.5 : 1;
@@ -206,7 +208,11 @@ export function resolveDay(businessDate: string, facts: DayFacts | undefined, ct
     const rule = status === 'HOLIDAY' ? policy.offDayWork.paidHoliday : policy.offDayWork.weeklyOff;
     const verdict = rule.recognition === 'AUTOMATIC' && measured > 0 ? classifyWork(measured, f.lastOut, policy) : 'ABSENT';
     const offDayWorkFraction = verdict === 'PRESENT' ? 1 : verdict === 'HALF_DAY' ? 0.5 : 0;
-    return done({ status, source, offDayWorkFraction, workMinutes: offDayWorkFraction > 0 ? measured : 0 });
+    const cancelled = adj?.kind === 'UNPAID_OFF' && offDayWorkFraction === 0;
+    const day = done({ status, source: cancelled ? 'ADJUSTMENT' : source, offDayWorkFraction, workMinutes: offDayWorkFraction > 0 ? measured : 0,
+      ...(cancelled ? { unpaidOffDay: true, adjustmentId: adj!.id, requestId: adj!.requestId } : {}) });
+    if (cancelled) day.statusLabel = status === 'HOLIDAY' ? 'Holiday (unpaid)' : 'Weekly Off (unpaid)';
+    return day;
   };
   if (isHolidayDate(businessDate, policy)) return offDay('HOLIDAY', 'POLICY');
   if (isWeeklyOffDate(businessDate, policy)) return offDay('WEEKLY_OFF', 'POLICY');

@@ -81,7 +81,7 @@ export class AttendanceController {
     const { page, limit } = pagination(req.query.page, req.query.limit);
     const code = parseEmp(req.query.employeeCode);
     const status = optionalEnum(req.query.status, ['ACTIVE', 'REVOKED'] as const, 'status');
-    const kind = optionalEnum(req.query.kind, ['WORK_FROM_HOME', 'MISSED_PUNCH', 'LEAVE', 'ON_DUTY'] as const, 'kind');
+    const kind = optionalEnum(req.query.kind, ['WORK_FROM_HOME', 'MISSED_PUNCH', 'LEAVE', 'ON_DUTY', 'UNPAID_OFF'] as const, 'kind');
     const q: Record<string, unknown> = {};
     if (code) q.employeeCode = code;
     if (status) q.status = status;
@@ -207,10 +207,17 @@ export class AttendanceController {
     const code = parseEmp(body.employeeCode);
     if (!code) throw ApiError.validation('employeeCode is required.', [{ field: 'employeeCode', issue: 'Required' }]);
     const date = requireDate(body.businessDate, 'businessDate');
-    const kind = requireEnum(body.kind, ['WORK_FROM_HOME', 'MISSED_PUNCH', 'LEAVE', 'ON_DUTY'] as const, 'kind');
+    const kind = requireEnum(body.kind, ['WORK_FROM_HOME', 'MISSED_PUNCH', 'LEAVE', 'ON_DUTY', 'UNPAID_OFF'] as const, 'kind');
     const reason = requireNonEmptyString(body.reason, 'reason', 500);
 
     await payrollRunService.assertDatesOpen([date], 'Creating attendance adjustment');
+
+    // "Cancel pay": only a weekly off / holiday that nobody worked can be made unpaid.
+    if (kind === 'UNPAID_OFF') {
+      const cur = (await attendanceDayService.resolveOne(code, date)).day;
+      if (!(cur.isWeeklyOff || cur.isHoliday)) throw ApiError.rule('Pay can be cancelled only on a weekly off or a holiday.');
+      if (cur.offDayWorkFraction > 0) throw ApiError.rule('The employee worked on this day, so its pay cannot be cancelled.');
+    }
 
     const requestId = `adj_hr_${Date.now()}_${code}`;
     const approvedBy = req.user?.name || req.user?.email || 'HR';

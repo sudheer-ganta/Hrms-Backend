@@ -31,7 +31,7 @@ const AttendanceAdjustmentSchema = new Schema<AttendanceAdjustmentDocument>(
   {
     employeeCode: { type: String, required: true, trim: true, uppercase: true },
     businessDate: { type: String, required: true },
-    kind: { type: String, required: true, enum: ['MISSED_PUNCH', 'LEAVE', 'WORK_FROM_HOME', 'ON_DUTY'] },
+    kind: { type: String, required: true, enum: ['MISSED_PUNCH', 'LEAVE', 'WORK_FROM_HOME', 'ON_DUTY', 'UNPAID_OFF'] },
     requestId: { type: String, required: true, index: true },
     inTime: { type: String },
     outTime: { type: String },
