@@ -39,6 +39,31 @@ describe('one leave balance: imported opening balance, 12 new days each January,
     assert.equal((await bal('E001', 2028)).carriedOver, 13.5);
   });
 
+  test('admin can set the paid leave left, and unpaid leave is counted separately', async () => {
+    const { requestsService } = await import('../modules/requests/requests.service.js');
+    const before = await bal('E001', 2026);
+    assert.equal(before.unpaid, 1);
+    const after = await requestsService.setLeaveAvailable('E001', 2026, 8);
+    assert.deepEqual([after.available, after.used], [8, 1.5]);
+    assert.equal((await requestsService.setLeaveAvailable('E001', 2026, 0.5)).available, 0.5);
+    await assert.rejects(() => requestsService.setLeaveAvailable('E001', 2026, 1.3));
+    // put it back so later tests see the original figures
+    await requestsService.setLeaveAvailable('E001', 2026, 3.5);
+  });
+
+  test('applying for more than the paid leave left: refused, or split into paid + unpaid when opted in', async () => {
+    const { requestsService } = await import('../modules/requests/requests.service.js');
+    const as = 'E001';
+    await h.models.LeaveOpeningModel.create({ empCode: as, year: 2029, balance: 1, fromDate: '2029-01-01' });
+    // Tue 6 Feb 2029 to Wed 7 Feb 2029: 2 working days, 1 paid day left
+    const input = { empCode: as, requestType: 'LEAVE', leaveType: 'CASUAL_LEAVE', reason: 'trip', date: '2029-02-06', endDate: '2029-02-07' };
+    await assert.rejects(() => requestsService.createRequest(input), /Not enough leave balance/);
+    const made = await requestsService.createRequest({ ...input, autoUnpaid: true });
+    assert.deepEqual(made.autoUnpaid, { paidDays: 1, unpaidDays: 1 });
+    const rows = await h.models.RequestModel.find({ empCode: as, leaveYear: 2029 }).sort({ date: 1 }).lean();
+    assert.deepEqual(rows.map((r: any) => [r.date, r.leaveType, r.days]), [['2029-02-06', 'CASUAL_LEAVE', 1], ['2029-02-07', 'UNPAID_LEAVE', 1]]);
+  });
+
   test('an employee with no sheet balance has nothing in 2026 but still gets 12 in 2027', async () => {
     const a = await bal('E002', 2026);
     assert.equal(a.available, 0);
