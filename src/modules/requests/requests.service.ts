@@ -3,7 +3,7 @@ import { RequestModel } from './requests.model.js';
 import { LeaveOpeningModel } from './leaveOpening.model.js';
 import {
   AttendanceRegularizationRequest, LeaveBalance, LeaveType, LEAVE_TYPES, REQUEST_TYPES, RequestType,
-  ACTIVE_STATUSES, EFFECTIVE_STATUSES, RequestStatus,
+  ACTIVE_STATUSES, EFFECTIVE_STATUSES, RequestStatus, AutoUnpaidNote,
 } from './requests.types.js';
 import { leaveDaysFor, leaveWorkingDates, datesBetween } from './leaveDays.js';
 import { policyService } from '../settings/policy.service.js';
@@ -56,7 +56,7 @@ export class RequestsService {
 
   // ----------------------------------------------------------------- create
 
-  public async createRequest(input: unknown, actingEmpCode?: string): Promise<AttendanceRegularizationRequest> {
+  public async createRequest(input: unknown, actingEmpCode?: string): Promise<AttendanceRegularizationRequest & { autoUnpaid?: AutoUnpaidNote }> {
     requireDb();
     const body = requireObject(input);
     const empCode = normalizeEmpCode(actingEmpCode ?? body.empCode);
@@ -101,32 +101,66 @@ export class RequestsService {
 
     const policy = policyService.getSettings();
     let days: number | undefined;
+    // When the employee opted in and paid leave is short, the paid part and the extra unpaid part become two requests.
+    let paidPart: { end: string; days: number } | null = null;
+    let unpaidPart: { start: string; days: number } | null = null;
     if (requestType === 'LEAVE') {
       days = leaveDaysFor(date, last, policy, halfDay);
       if (days === 0) throw ApiError.rule('The selected dates are all weekly offs or holidays; no leave is needed.');
       if (leaveType !== 'UNPAID_LEAVE') {
         const bal = await this.getLeaveBalance(empCode, Number(date.slice(0, 4)));
         const left = bal.available;
-        if (days > left) throw ApiError.rule(`Not enough leave balance: ${left} day(s) left, ${days} requested.`);
+        if (days > left) {
+          if (body.autoUnpaid !== true) throw ApiError.rule(`Not enough leave balance: ${left} day(s) left, ${days} requested.`);
+          // Whole days only: the first `left` working days are paid, the rest unpaid. A spare half day stays in the balance.
+          const working = leaveWorkingDates(date, last, policy);
+          const paidN = halfDay ? 0 : Math.min(Math.floor(left), working.length);
+          if (paidN > 0) {
+            paidPart = { end: working[paidN - 1], days: paidN };
+            unpaidPart = { start: working[paidN], days: working.length - paidN };
+          }
+        }
       }
     }
 
-    const doc: AttendanceRegularizationRequest = {
+    const build = (start: string, end: string | undefined, type: LeaveType | undefined, d: number | undefined, half: boolean): AttendanceRegularizationRequest => ({
       id: `req_${randomUUID()}`,
       empCode,
       empName: profile.name, // never trust a client-supplied name
       requestType,
-      date,
-      ...(endDate && endDate !== date ? { endDate } : {}),
-      ...(halfDay ? { halfDay: true } : {}),
-      ...(days !== undefined ? { days, leaveYear: Number(date.slice(0, 4)) } : {}),
+      date: start,
+      ...(end && end !== start ? { endDate: end } : {}),
+      ...(half ? { halfDay: true } : {}),
+      ...(d !== undefined ? { days: d, leaveYear: Number(start.slice(0, 4)) } : {}),
       ...(inTime ? { inTime } : {}),
       ...(outTime ? { outTime } : {}),
-      ...(leaveType ? { leaveType } : {}),
+      ...(type ? { leaveType: type } : {}),
       reason,
       status: 'PENDING',
       createdAt: new Date().toISOString(),
-    };
+    });
+
+    if (requestType === 'LEAVE' && leaveType !== 'UNPAID_LEAVE' && days !== undefined && !paidPart) {
+      const left = (await this.getLeaveBalance(empCode, Number(date.slice(0, 4)))).available;
+      if (days > left) {
+        // No whole paid day is left (or it is a half day): the whole request becomes unpaid leave.
+        const doc = build(date, endDate, 'UNPAID_LEAVE', days, halfDay);
+        await RequestModel.create(doc);
+        notifyNewRequest(doc);
+        return { ...doc, autoUnpaid: { paidDays: 0, unpaidDays: days } };
+      }
+    }
+
+    if (paidPart && unpaidPart) {
+      const paidDoc = build(date, paidPart.end, leaveType, paidPart.days, false);
+      const unpaidDoc = build(unpaidPart.start, last, 'UNPAID_LEAVE', unpaidPart.days, false);
+      await RequestModel.create([paidDoc, unpaidDoc]);
+      notifyNewRequest(paidDoc);
+      notifyNewRequest(unpaidDoc);
+      return { ...paidDoc, autoUnpaid: { paidDays: paidPart.days, unpaidDays: unpaidPart.days } };
+    }
+
+    const doc = build(date, endDate, leaveType, days, halfDay);
     await RequestModel.create(doc);
     notifyNewRequest(doc);
     return doc;
@@ -333,9 +367,34 @@ export class RequestsService {
         rows.filter((r: any) => statuses.includes(r.status)).reduce((a: number, r: any) => a + (r.days ?? 1), 0);
       const used = sum(EFFECTIVE_STATUSES);
       const entitled = quota + carriedOver;
-      return { empCode, year: y, quota, carriedOver, entitled, used, pending: sum(['PENDING']), available: Math.max(0, entitled - used) };
+      const unpaidRows = await RequestModel.find({
+        empCode, requestType: 'LEAVE', leaveYear: y, leaveType: 'UNPAID_LEAVE', status: { $in: EFFECTIVE_STATUSES },
+      }).lean();
+      const unpaid = unpaidRows.reduce((a: number, r: any) => a + (r.days ?? 1), 0);
+      return { empCode, year: y, quota, carriedOver, entitled, used, pending: sum(['PENDING']), available: Math.max(0, entitled - used), unpaid };
     };
     return compute(year);
+  }
+
+  /**
+   * Admin sets how many paid leave days an employee has LEFT for a year.
+   * Stored as the year's opening balance (keeping its start date, or 1 January) so that
+   * left = opening - leave already taken after that date, i.e. exactly the number typed.
+   */
+  public async setLeaveAvailable(empCodeInput: string, year: number, available: number): Promise<LeaveBalance> {
+    requireDb();
+    const empCode = normalizeEmpCode(empCodeInput);
+    if (!Number.isFinite(available) || available < 0 || available > 365 || Math.round(available * 2) !== available * 2) {
+      throw ApiError.validation('Paid leave left must be between 0 and 365, in steps of half a day.', [{ field: 'available', issue: 'Invalid' }]);
+    }
+    const existing = await LeaveOpeningModel.findOne({ empCode, year }).lean();
+    const fromDate = existing?.fromDate ?? `${year}-01-01`;
+    const rows = await RequestModel.find({
+      empCode, requestType: 'LEAVE', leaveYear: year, leaveType: { $ne: 'UNPAID_LEAVE' }, status: { $in: EFFECTIVE_STATUSES }, date: { $gte: fromDate },
+    }).lean();
+    const used = rows.reduce((a: number, r: any) => a + (r.days ?? 1), 0);
+    await LeaveOpeningModel.updateOne({ empCode, year }, { $set: { balance: available + used, fromDate } }, { upsert: true });
+    return this.getLeaveBalance(empCode, year);
   }
 
   public parseComment = (v: unknown) => optionalString(v, 'comment', 500);

@@ -43,6 +43,9 @@ export interface AttendanceRegularizationRequest {
   revokeReason?: string;
 }
 
+/** Returned (not stored) by create when some or all days were turned into unpaid leave automatically. */
+export interface AutoUnpaidNote { paidDays: number; unpaidDays: number }
+
 /** One paid-leave balance per employee per year (sick / casual / earned are no longer separate). */
 export interface LeaveBalance {
   empCode: string;
@@ -53,4 +56,5 @@ export interface LeaveBalance {
   used: number;        // APPROVED / APPLIED
   pending: number;     // PENDING (informational, not deducted)
   available: number;   // entitled - used
+  unpaid: number;      // unpaid leave (LWP) days approved this year; never draws from the pool
 }
