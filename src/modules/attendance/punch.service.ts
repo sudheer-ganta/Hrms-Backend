@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 import { AttendanceModel } from './attendance.model.js';
+import { InOutModel } from './inOut.model.js';
+import { PunchSuppressionModel } from './punchSuppression.model.js';
 import { notifyNewPunchRequest, notifyPunchDecision } from './punchNotifier.js';
 import { PunchRequestModel, PunchRequestStatus } from './punchRequest.model.js';
 import { attendanceDayService } from './attendanceDay.service.js';
@@ -276,18 +278,31 @@ class PunchService {
   /**
    * Administrator reset: removes the web (ESS) check-in / check-out of one employee-day.
    * scope OUT = only the check-out(s); ALL = the check-in and the check-out (the whole day starts again).
-   * Biometric machine punches are never deleted here (the next machine update would bring them back).
+   * Machine (biometric) punches are deleted too (OUT keeps the earliest punch of the day). What was deleted is remembered
+   * in punch_suppressions so the next machine sync does not bring it back; the machine's daily in/out summary is ignored.
    */
-  public async resetPunches(empCodeInput: string, businessDate: string, scope: 'OUT' | 'ALL'): Promise<{ deleted: number }> {
+  public async resetPunches(empCodeInput: string, businessDate: string, scope: 'OUT' | 'ALL', actor?: string): Promise<{ deleted: number }> {
     requireDb();
     const empCode = normalizeEmpCode(empCodeInput);
-    const filter: Record<string, unknown> = { employeeCode: empCode, entryDate: businessDate, origin: 'ESS_WEB' };
-    if (scope === 'OUT') filter.machineFlag = 'OUT';
-    const count = await AttendanceModel.countDocuments(filter);
-    if (!count) throw ApiError.conflict(scope === 'OUT' ? 'There is no web check-out on that day to delete.' : 'There is no web check-in or check-out on that day to delete. Machine (biometric) punches cannot be deleted here.');
-    const res = await AttendanceModel.deleteMany(filter);
+    const all: any[] = await AttendanceModel.find({ employeeCode: empCode, entryDate: businessDate }).sort({ punchDateTime: 1 }).lean();
+    const firstId = all.length ? String(all[0]._id) : null;
+    const doomed = all.filter((p) => (scope === 'ALL' ? true : p.origin === 'ESS_WEB' ? p.machineFlag === 'OUT' : String(p._id) !== firstId));
+    const inOutCount = await InOutModel.countDocuments({ employeeCode: empCode, date: businessDate });
+    if (!doomed.length && !inOutCount) throw ApiError.conflict(scope === 'OUT' ? 'There is no check-out on that day to delete.' : 'There is no check-in or check-out on that day to delete.');
+
+    const machineHashes = doomed.filter((p) => p.origin !== 'ESS_WEB').map((p) => p.vendorRecordHash as string);
+    if (doomed.length) await AttendanceModel.deleteMany({ _id: { $in: doomed.map((p) => p._id) } });
+    // The machine's day summary (its in/out/work time) would still show the deleted punches, so it goes too.
+    if (inOutCount) await InOutModel.deleteMany({ employeeCode: empCode, date: businessDate });
+    if (machineHashes.length || inOutCount) {
+      await PunchSuppressionModel.updateOne(
+        { employeeCode: empCode, businessDate },
+        { $addToSet: { punchHashes: { $each: machineHashes } }, $set: { inOutSuppressed: true, deletedBy: actor } },
+        { upsert: true }
+      );
+    }
     await attendanceDayService.recompute(empCode, businessDate);
-    return { deleted: res.deletedCount ?? count };
+    return { deleted: doomed.length };
   }
 
   // ------------------------------------------------------------------ shared steps

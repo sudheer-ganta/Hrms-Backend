@@ -172,7 +172,7 @@ export class AttendanceController {
     const scope = requireEnum(body.scope, ['OUT', 'ALL'] as const, 'scope');
     const reason = requireNonEmptyString(body.reason, 'reason', 300);
     await payrollRunService.assertDatesOpen([date], 'Deleting punches');
-    const result = await punchService.resetPunches(code, date, scope);
+    const result = await punchService.resetPunches(code, date, scope, req.user?.name || req.user?.email);
     await auditService.record({
       action: 'ACTION', entity: 'attendance_records', entityLabel: `${code} ${date}`,
       summary: `Deleted ${scope === 'OUT' ? 'the check-out' : 'the check-in and check-out'} of ${code} on ${date}: ${reason.trim()}`,

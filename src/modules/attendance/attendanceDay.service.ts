@@ -97,7 +97,8 @@ class AttendanceDayService {
       else if (vOut && !overnight && (hhmmToMinutes(vOut) ?? -1) > (hhmmToMinutes(lastOut) ?? -1)) lastOut = vOut;
     }
     const vendorWork = vendor && !vendorIsRepeat(vendor) ? Number(vendor.workMinutes) || parseWorkTimeToMinutes(vendor.workTime) : 0;
-    const workMinutes = vendorWork > 0 ? vendorWork : spanMinutes;
+    // The machine's summary can undercount (e.g. 1 minute for an 08:48-09:01 visit); never report less than the real punch span.
+    const workMinutes = Math.max(vendorWork, spanMinutes);
 
     const origins = new Set<AttendanceOrigin>();
     const sourceIds = new Set<string>();

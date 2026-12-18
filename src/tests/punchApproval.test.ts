@@ -68,13 +68,27 @@ describe('employee punches wait for administrator approval; admin can delete web
     assert.equal(denied.status, 403);
   });
 
-  test('admin deletes web punches: only the check-out, or the whole day; machine punches stay', async () => {
+  test('admin deletes web punches: only the check-out, or the whole day', async () => {
     const { punchService } = await import('../modules/attendance/punch.service.js');
     const day = addDays(istToday(), -12); // E001 has a web IN and OUT from the first test
     assert.equal((await punchService.resetPunches('E001', day, 'OUT')).deleted, 1);
     assert.equal(await h.models.AttendanceModel.countDocuments({ employeeCode: 'E001', entryDate: day }), 1);
     assert.equal((await punchService.resetPunches('E001', day, 'ALL')).deleted, 1);
     assert.equal(await h.models.AttendanceModel.countDocuments({ employeeCode: 'E001', entryDate: day }), 0);
-    await assert.rejects(punchService.resetPunches('E001', day, 'ALL'), /no web check-in/);
+    await assert.rejects(punchService.resetPunches('E001', day, 'ALL'), /no check-in or check-out/);
+  });
+
+  test('admin deletes machine punches too, and a re-sync cannot bring them back', async () => {
+    const { punchService } = await import('../modules/attendance/punch.service.js');
+    const { PunchSuppressionModel } = await import('../modules/attendance/punchSuppression.model.js');
+    const day = addDays(istToday(), -13);
+    const mk = (t: string, hash: string) => ({ sourceId: 'office', sourceName: 'Office', employeeCode: 'E001', employeeName: 'E', punchDateTime: new Date(`${day}T${t}:00+05:30`), entryDate: day, entryTime: `${t}:00`, machineId: '1', origin: 'DEVICE', vendorRecordHash: hash });
+    await h.models.AttendanceModel.insertMany([mk('08:48', 'h-del-1'), mk('09:01', 'h-del-2')]);
+    assert.equal((await punchService.resetPunches('E001', day, 'OUT')).deleted, 1);
+    assert.equal(await h.models.AttendanceModel.countDocuments({ employeeCode: 'E001', entryDate: day }), 1);
+    assert.equal((await punchService.resetPunches('E001', day, 'ALL')).deleted, 1);
+    assert.equal(await h.models.AttendanceModel.countDocuments({ employeeCode: 'E001', entryDate: day }), 0);
+    const sup: any = await PunchSuppressionModel.findOne({ employeeCode: 'E001', businessDate: day }).lean();
+    assert.deepEqual([...sup.punchHashes].sort(), ['h-del-1', 'h-del-2']);
   });
 });

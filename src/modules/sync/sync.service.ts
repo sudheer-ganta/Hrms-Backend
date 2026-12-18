@@ -4,6 +4,7 @@ import { parseVendorPunchDate, convertDateStringToISO, parseWorkTimeToMinutes } 
 import { createRawPunchHash } from '../../utils/hashUtils.js';
 import { AttendanceModel } from '../attendance/attendance.model.js';
 import { InOutModel } from '../attendance/inOut.model.js';
+import { loadSuppressions } from '../attendance/punchSuppression.model.js';
 import { attendanceDayService, DayKey } from '../attendance/attendanceDay.service.js';
 import { SyncLogModel } from './sync.model.js';
 import { SyncSummaryResult, SyncType } from './sync.types.js';
@@ -123,7 +124,8 @@ export class SyncService {
       }
 
       const closed = await payrollRunService.closedMonthsAmong(parsed.map((d) => d.entryDate));
-      const writable = parsed.filter((d) => !closed.has(monthOf(d.entryDate)));
+      const suppressed = await loadSuppressions(parsed.map((d) => ({ employeeCode: d.employeeCode, businessDate: d.entryDate })));
+      const writable = parsed.filter((d) => !closed.has(monthOf(d.entryDate)) && !suppressed.get(`${d.employeeCode}|${d.entryDate}`)?.punchHashes.has(d.vendorRecordHash));
       const skippedClosed = parsed.length - writable.length;
 
       let inserted = 0;
@@ -176,7 +178,8 @@ export class SyncService {
         });
       }
       const closed = await payrollRunService.closedMonthsAmong(docs.map((d) => d.date));
-      const writable = docs.filter((d) => !closed.has(monthOf(d.date)));
+      const suppressed = await loadSuppressions(docs.map((d) => ({ employeeCode: d.employeeCode, businessDate: d.date })));
+      const writable = docs.filter((d) => !closed.has(monthOf(d.date)) && !suppressed.get(`${d.employeeCode}|${d.date}`)?.inOutSuppressed);
       const skippedClosed = docs.length - writable.length;
 
       let changed = 0; // rows that are new or really different: an identical row from the vendor changes nothing
